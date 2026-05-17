@@ -3,7 +3,7 @@ const sequelize = require('../config/db');
 
 const Expense = sequelize.define('Expense', {
   id: { type: DataTypes.UUID, defaultValue: DataTypes.UUIDV4, primaryKey: true },
-  societyId: { type: DataTypes.UUID, allowNull: false },
+  societyId: { type: DataTypes.INTEGER, allowNull: false },
   createdById: { type: DataTypes.UUID, allowNull: false },
   category: {
     type: DataTypes.ENUM(

@@ -3,7 +3,7 @@ const sequelize = require('../config/db');
 
 const Rule = sequelize.define('Rule', {
   id: { type: DataTypes.UUID, defaultValue: DataTypes.UUIDV4, primaryKey: true },
-  societyId: { type: DataTypes.UUID, allowNull: false },
+  societyId: { type: DataTypes.INTEGER, allowNull: false },
   updatedById: { type: DataTypes.UUID, allowNull: false },
   title: { type: DataTypes.STRING, allowNull: false },
   description: { type: DataTypes.TEXT, allowNull: false },

@@ -3,7 +3,7 @@ const sequelize = require('../config/db');
 
 const MaintenanceBill = sequelize.define('MaintenanceBill', {
   id: { type: DataTypes.UUID, defaultValue: DataTypes.UUIDV4, primaryKey: true },
-  societyId: { type: DataTypes.UUID, allowNull: false },
+  societyId: { type: DataTypes.INTEGER, allowNull: false },
   flatId: { type: DataTypes.UUID, allowNull: false },
   month: { type: DataTypes.INTEGER, allowNull: false },
   year: { type: DataTypes.INTEGER, allowNull: false },
