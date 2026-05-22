@@ -1,5 +1,6 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const { Op } = require('sequelize');
 const { User, Society, Flat } = require('../models');
 
 // ─── Helper ───────────────────────────────────────────────────────────────────
@@ -65,13 +66,20 @@ const register = async (req, res) => {
 // ─── POST /api/auth/login ─────────────────────────────────────────────────────
 const login = async (req, res) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) {
-      return res.status(400).json({ success: false, message: 'Email and password are required.' });
+    const { email, phone, identifier, password } = req.body;
+    const loginValue = email || phone || identifier;
+
+    if (!loginValue || !password) {
+      return res.status(400).json({ success: false, message: 'Email/phone and password are required.' });
     }
 
     const user = await User.findOne({
-      where: { email },
+      where: {
+        [Op.or]: [
+          { email: loginValue },
+          { phone: loginValue }
+        ]
+      },
       include: [
         { model: Society, as: 'society', attributes: ['id', 'name', 'city'] },
         { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor'] },
@@ -79,11 +87,11 @@ const login = async (req, res) => {
     });
 
     if (!user || !user.isActive) {
-      return res.status(401).json({ success: false, message: 'Invalid email or password.' });
+      return res.status(401).json({ success: false, message: 'Invalid email/phone or password.' });
     }
 
     const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) return res.status(401).json({ success: false, message: 'Invalid email or password.' });
+    if (!isMatch) return res.status(401).json({ success: false, message: 'Invalid email/phone or password.' });
 
     const safeUser = user.toJSON();
     delete safeUser.password;

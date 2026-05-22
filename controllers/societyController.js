@@ -2,15 +2,42 @@ const crypto = require('crypto');
 const { Op } = require('sequelize');
 const { Society, Flat, User } = require('../models');
 
+// ─── Helper to generate a unique 6-digit numeric building code ───────────────
+const generateUniqueBuildingCode = async () => {
+  let isUnique = false;
+  let code;
+  while (!isUnique) {
+    code = Math.floor(100000 + Math.random() * 900000).toString();
+    const existing = await Society.findOne({ where: { buildingCode: code } });
+    if (!existing) {
+      isUnique = true;
+    }
+  }
+  return code;
+};
+
 // ─── POST /api/societies ──────────────────────────────────────────────────────
 const createSociety = async (req, res) => {
   try {
-    const { name, address, city, pincode, wings } = req.body;
+    let { name, address, city, pincode, wings, buildingCode } = req.body;
     if (!name || !address || !city || !pincode) {
       return res.status(400).json({ success: false, message: 'name, address, city, and pincode are required.' });
     }
+
+    if (!buildingCode) {
+      buildingCode = await generateUniqueBuildingCode();
+    } else {
+      if (buildingCode.length !== 6 || !/^\d+$/.test(buildingCode)) {
+        return res.status(400).json({ success: false, message: 'buildingCode must be a 6-digit numeric string.' });
+      }
+      const existing = await Society.findOne({ where: { buildingCode } });
+      if (existing) {
+        return res.status(409).json({ success: false, message: 'buildingCode already exists.' });
+      }
+    }
+
     const adminCode = crypto.randomBytes(4).toString('hex').toUpperCase();
-    const society = await Society.create({ name, address, city, pincode, adminCode });
+    const society = await Society.create({ name, address, city, pincode, adminCode, buildingCode });
 
     if (wings && Array.isArray(wings)) {
       const unitsToCreate = [];
@@ -34,7 +61,7 @@ const createSociety = async (req, res) => {
     res.status(201).json({
       success: true,
       message: 'Society created successfully.',
-      data: { society, adminCode, note: '⚠️  Share this adminCode with your building admin. Shown only once!' },
+      data: { society, adminCode, buildingCode: society.buildingCode, note: '⚠️  Share this adminCode with your building admin. Shown only once!' },
     });
   } catch (err) {
     console.error('CreateSociety error:', err);
@@ -42,16 +69,27 @@ const createSociety = async (req, res) => {
   }
 };
 
-// ─── GET /api/societies  (public – for registration dropdown) ─────────────────
+// ─── GET /api/societies  (public – for search / registration) ────────────────
 const listSocieties = async (req, res) => {
   try {
-    const where = req.query.city
-      ? { city: { [Op.iLike]: `%${req.query.city}%` } }
-      : {};
+    const { search, city } = req.query;
+    let where = {};
+
+    if (search) {
+      where = {
+        [Op.or]: [
+          { name: { [Op.iLike]: `%${search}%` } },
+          { city: { [Op.iLike]: `%${search}%` } },
+          { pincode: { [Op.iLike]: `%${search}%` } }
+        ]
+      };
+    } else if (city) {
+      where = { city: { [Op.iLike]: `%${city}%` } };
+    }
 
     const societies = await Society.findAll({
       where,
-      attributes: ['id', 'name', 'city', 'pincode', 'address', 'createdAt'],
+      attributes: ['id', 'name', 'city', 'pincode', 'address', 'buildingCode', 'createdAt'],
       order: [['name', 'ASC']],
     });
     res.json({ success: true, count: societies.length, data: societies });
@@ -91,4 +129,28 @@ const getSociety = async (req, res) => {
   }
 };
 
-module.exports = { createSociety, listSocieties, getSociety };
+// ─── GET /api/societies/verify-code/:code [NEW] ───────────────────────────────
+const verifyBuildingCode = async (req, res) => {
+  try {
+    const { code } = req.params;
+    if (!code || code.length !== 6) {
+      return res.status(400).json({ success: false, message: 'Please provide a valid 6-digit building code.' });
+    }
+
+    const society = await Society.findOne({
+      where: { buildingCode: code },
+      attributes: ['id', 'name', 'city', 'pincode', 'address', 'buildingCode']
+    });
+
+    if (!society) {
+      return res.status(404).json({ success: false, message: 'No building found with this code.' });
+    }
+
+    res.json({ success: true, data: society });
+  } catch (err) {
+    console.error('VerifyBuildingCode error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+module.exports = { createSociety, listSocieties, getSociety, verifyBuildingCode };

@@ -13,7 +13,7 @@ const User = sequelize.define('User', {
     validate: { isEmail: true },
   },
   password: { type: DataTypes.STRING, allowNull: false },
-  phone: { type: DataTypes.STRING, allowNull: true },
+  phone: { type: DataTypes.STRING, allowNull: true, unique: true },
   role: { type: DataTypes.ENUM('ADMIN', 'OWNER'), defaultValue: 'OWNER', allowNull: false },
   isActive: { type: DataTypes.BOOLEAN, defaultValue: true, allowNull: false },
 }, { tableName: 'users', underscored: true });

@@ -33,6 +33,7 @@ app.use('/api/bills',     require('./routes/bills'));
 app.use('/api/payments',  require('./routes/payments'));
 app.use('/api/notices',   require('./routes/notices'));
 app.use('/api/rules',     require('./routes/rules'));
+app.use('/api/help',      require('./routes/help'));
 
 // ─── 404 Handler ──────────────────────────────────────────────────────────────
 app.use((req, res) => {

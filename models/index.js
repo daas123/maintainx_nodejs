@@ -14,6 +14,7 @@ const MaintenanceBill = require('./MaintenanceBill');
 const Payment         = require('./Payment');
 const Notice          = require('./Notice');
 const Rule            = require('./Rule');
+const Faq             = require('./Faq');
 
 // ─── Associations ─────────────────────────────────────────────────────────────
 
@@ -80,4 +81,5 @@ module.exports = {
   Payment,
   Notice,
   Rule,
+  Faq,
 };
