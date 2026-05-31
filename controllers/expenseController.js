@@ -41,19 +41,177 @@ const createExpense = async (req, res) => {
 const listExpenses = async (req, res) => {
   try {
     const { month, year, category } = req.query;
-    const where = { societyId: req.user.societyId };
-    if (month) where.month = parseInt(month);
-    if (year) where.year = parseInt(year);
+    const societyId = req.user.societyId;
+
+    // 1. Identify target month and year to query
+    let targetMonth = month ? parseInt(month) : null;
+    let targetYear = year ? parseInt(year) : null;
+
+    // Default to the latest month and year if completely empty
+    if (!targetYear && !targetMonth) {
+      const latestExpense = await Expense.findOne({
+        where: { societyId },
+        order: [['year', 'DESC'], ['month', 'DESC']]
+      });
+      if (latestExpense) {
+        targetMonth = latestExpense.month;
+        targetYear = latestExpense.year;
+      } else {
+        targetMonth = new Date().getMonth() + 1;
+        targetYear = new Date().getFullYear();
+      }
+    } else if (!targetYear) {
+      // If month is specified but not year, default to the latest year that has expenses, or current year
+      const latestExpense = await Expense.findOne({
+        where: { societyId },
+        order: [['year', 'DESC']]
+      });
+      targetYear = latestExpense ? latestExpense.year : new Date().getFullYear();
+    }
+
+    // 2. Query expenses for the selected period
+    const where = { societyId };
+    if (targetYear) where.year = targetYear;
+    if (targetMonth) where.month = targetMonth;
     if (category) where.category = category.toUpperCase();
 
     const expenses = await Expense.findAll({
       where,
       include: [{ model: User, as: 'createdBy', attributes: ['name'] }],
-      order: [['year', 'DESC'], ['month', 'DESC'], ['createdAt', 'DESC']],
+      order: [['createdAt', 'DESC']],
     });
 
-    const total = expenses.reduce((sum, e) => sum + parseFloat(e.amount), 0);
-    res.json({ success: true, count: expenses.length, total, data: expenses });
+    const totalAmount = expenses.reduce((sum, e) => sum + parseFloat(e.amount), 0);
+
+    // 3. Dynamic Comparison Logic (C vs L)
+    let comparisonText = '0% vs last month';
+    if (targetMonth && targetYear) {
+      const lastMonth = targetMonth === 1 ? 12 : targetMonth - 1;
+      const lastYear = targetMonth === 1 ? targetYear - 1 : targetYear;
+
+      const lastMonthSum = await Expense.sum('amount', {
+        where: { societyId, month: lastMonth, year: lastYear }
+      }) || 0;
+
+      const L = parseFloat(lastMonthSum);
+      const C = totalAmount;
+
+      if (L > 0) {
+        const diffPercent = Math.round(((L - C) / L) * 100);
+        if (C < L) {
+          comparisonText = `↓ ${diffPercent}% vs last month`;
+        } else if (C > L) {
+          comparisonText = `↑ ${Math.abs(diffPercent)}% vs last month`;
+        } else {
+          comparisonText = '0% vs last month';
+        }
+      } else {
+        comparisonText = '0% vs last month';
+      }
+    } else if (targetYear) {
+      // Year-over-Year comparison
+      const lastYear = targetYear - 1;
+      const lastYearSum = await Expense.sum('amount', {
+        where: { societyId, year: lastYear }
+      }) || 0;
+
+      const L = parseFloat(lastYearSum);
+      const C = totalAmount;
+
+      if (L > 0) {
+        const diffPercent = Math.round(((L - C) / L) * 100);
+        if (C < L) {
+          comparisonText = `↓ ${diffPercent}% vs last year`;
+        } else if (C > L) {
+          comparisonText = `↑ ${Math.abs(diffPercent)}% vs last year`;
+        } else {
+          comparisonText = '0% vs last year';
+        }
+      } else {
+        comparisonText = '0% vs last year';
+      }
+    }
+
+    // 4. Breakdown calculation
+    const categoryTotals = {};
+    expenses.forEach(e => {
+      const cat = e.category;
+      categoryTotals[cat] = (categoryTotals[cat] || 0) + parseFloat(e.amount);
+    });
+
+    const breakdown = Object.keys(categoryTotals).map(cat => {
+      const amt = categoryTotals[cat];
+      const pct = totalAmount > 0 ? Math.round((amt / totalAmount) * 100) : 0;
+      
+      let label = cat.charAt(0) + cat.slice(1).toLowerCase();
+      if (cat === 'ELECTRICITY') label = 'Electricity';
+      if (cat === 'WATER') label = 'Water';
+      if (cat === 'CLEANING') label = 'Housekeeping';
+      if (cat === 'AMC') label = 'Elevator/AMC';
+      
+      return {
+        category: cat,
+        label,
+        amount: amt,
+        percentage: pct
+      };
+    }).sort((a, b) => b.percentage - a.percentage);
+
+    // 5. Unique Months & Years for UI Dropdowns/Filters
+    const allExpenses = await Expense.findAll({
+      where: { societyId },
+      attributes: ['month', 'year'],
+      group: ['month', 'year'],
+      order: [['year', 'DESC'], ['month', 'DESC']]
+    });
+
+    const monthNamesList = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const availableMonths = allExpenses.map(e => `${monthNamesList[e.month - 1]} ${e.year}`);
+    const uniqueYears = Array.from(new Set(allExpenses.map(e => e.year))).sort((a, b) => b - a);
+
+    // 6. Format Expense Ledger items exactly as shown in the mobile card design
+    const formattedLedger = expenses.map(e => {
+      let title = e.description || e.category;
+      let subtitle = 'Society maintenance charges';
+      
+      if (e.category === 'ELECTRICITY') {
+        title = 'Electricity Bill';
+        subtitle = e.description || 'Common areas & lifts';
+      } else if (e.category === 'WATER') {
+        title = 'Water Supply';
+        subtitle = e.description || 'Municipal charges';
+      } else if (e.category === 'CLEANING') {
+        title = 'Housekeeping';
+        subtitle = e.description || 'Monthly salary';
+      } else if (e.category === 'AMC') {
+        title = 'Elevator AMC';
+        subtitle = e.description || 'Quarterly maintenance';
+      }
+
+      const formattedDate = new Date(e.createdAt).toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
+      
+      return {
+        id: e.id,
+        title,
+        subtitle,
+        amount: `₹${parseFloat(e.amount).toLocaleString('en-IN')}`,
+        date: `Paid on ${formattedDate}`,
+        category: e.category
+      };
+    });
+
+    res.json({
+      success: true,
+      metadata: {
+        filterPeriod: targetMonth ? `${monthNamesList[targetMonth - 1]} ${targetYear}` : `${targetYear}`,
+        totalExpenses: `₹${totalAmount.toLocaleString('en-IN')}`,
+        comparisonText,
+        breakdown
+      },
+      availableMonths,
+      availableYears: uniqueYears.length > 0 ? uniqueYears : [new Date().getFullYear()],
+      data: formattedLedger
+    });
   } catch (err) {
     console.error('ListExpenses error:', err);
     res.status(500).json({ success: false, message: 'Internal server error.' });

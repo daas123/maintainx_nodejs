@@ -7,16 +7,27 @@ const defaultAnnouncements = [
     title: 'Water Supply Interruption',
     body: 'Water supply will be suspended tomorrow from 10 AM to 4 PM for overhead tank cleaning.',
     type: 'ALERT',
+    createdAt: (() => {
+      const d = new Date();
+      d.setHours(10, 0, 0, 0);
+      return d;
+    })(),
   },
   {
     title: 'Lift A Servicing',
     body: 'Lift A in the main wing will be under routine maintenance on Saturday. Please use Lift B.',
     type: 'ANNOUNCEMENT',
+    createdAt: (() => {
+      const d = new Date();
+      d.setDate(d.getDate() - 1);
+      return d;
+    })(),
   },
   {
     title: 'Diwali Celebration Meeting',
     body: 'All residents are invited to the clubhouse to discuss the upcoming Diwali celebrations.',
     type: 'EVENT',
+    createdAt: new Date(2023, 9, 10, 18, 30, 0),
   },
 ];
 
@@ -54,6 +65,7 @@ const getDashboardData = async (req, res) => {
     let hasArrears = false;
     let arrearsDetail = null;
     let latestDueDate = null;
+    let outstandingDetails = [];
 
     if (flatId) {
       const pendingBills = await MaintenanceBill.findAll({
@@ -89,6 +101,19 @@ const getDashboardData = async (req, res) => {
           const overdueSum = overdueBills.reduce((sum, b) => sum + parseFloat(b.totalAmount), 0);
           arrearsDetail = `₹${overdueSum.toLocaleString('en-IN')} overdue from past periods`;
         }
+
+        const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+        outstandingDetails = pendingBills.map(b => {
+          const monthName = monthNames[b.month - 1] + " " + b.year;
+          const isOverdue = new Date(b.dueDate) < today;
+          return {
+            id: b.id,
+            month: isOverdue ? monthName : `${monthName} Bill`,
+            amount: `₹${parseFloat(b.totalAmount).toLocaleString('en-IN')}`,
+            dueDate: b.dueDate ? b.dueDate.toISOString().split('T')[0] : '',
+            status: isOverdue ? 'Overdue' : 'Current'
+          };
+        });
       }
     }
 
@@ -122,6 +147,7 @@ const getDashboardData = async (req, res) => {
         title: ann.title,
         body: ann.body,
         type: ann.type,
+        createdAt: ann.createdAt,
       }));
       await Notice.bulkCreate(listToCreate);
 
@@ -138,14 +164,23 @@ const getDashboardData = async (req, res) => {
       // Human readable timestamp
       const ageMs = Date.now() - new Date(n.createdAt).getTime();
       const ageHours = ageMs / (1000 * 60 * 60);
+      
+      const date = new Date(n.createdAt);
+      const hours = date.getHours();
+      const minutes = date.getMinutes();
+      const ampm = hours >= 12 ? 'PM' : 'AM';
+      const formattedHours = hours % 12 || 12;
+      const formattedMinutes = minutes < 10 ? '0' + minutes : minutes;
+      const timeStr = `${formattedHours}:${formattedMinutes} ${ampm}`;
+
       let timestamp = 'Today, 10:00 AM';
 
       if (ageHours < 24) {
-        timestamp = 'Today';
+        timestamp = `Today, ${timeStr}`;
       } else if (ageHours < 48) {
         timestamp = 'Yesterday';
       } else {
-        timestamp = new Date(n.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+        timestamp = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
       }
 
       // Map enum type to dynamic tags
@@ -245,6 +280,7 @@ const getDashboardData = async (req, res) => {
           hasArrears,
           arrearsDetail: arrearsDetail || (totalDues > 1000 ? '₹1,000 overdue from Sep 2023' : null),
           dueDate: latestDueDate ? latestDueDate.toISOString().split('T')[0] : '2023-10-15',
+          outstandingDetails: outstandingDetails || []
         },
         treasury: {
           expectedCollected,

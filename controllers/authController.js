@@ -120,7 +120,7 @@ const getMe = async (req, res) => {
       attributes: { exclude: ['password'] },
       include: [
         { model: Society, as: 'society', attributes: ['id', 'name', 'city', 'address'] },
-        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing'] },
       ],
     });
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
@@ -192,6 +192,7 @@ const getMyFlats = async (req, res) => {
       let currentDues = '₹0';
       let arrears = '₹0';
       let arrearsMonth = '';
+      let outstandingDetails = [];
 
       if (m.flatId) {
         const pendingBills = await MaintenanceBill.findAll({
@@ -240,6 +241,19 @@ const getMyFlats = async (req, res) => {
             const currentSum = currentBillList.reduce((sum, b) => sum + parseFloat(b.totalAmount), 0);
             currentDues = `₹${currentSum.toLocaleString('en-IN')}`;
           }
+
+          const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+          outstandingDetails = pendingBills.map(b => {
+            const monthName = monthNames[b.month - 1] + " " + b.year;
+            const isOverdue = new Date(b.dueDate) < today;
+            return {
+              id: b.id,
+              month: isOverdue ? monthName : `${monthName} Bill`,
+              amount: `₹${parseFloat(b.totalAmount).toLocaleString('en-IN')}`,
+              dueDate: b.dueDate ? b.dueDate.toISOString().split('T')[0] : '',
+              status: isOverdue ? 'Overdue' : 'Current'
+            };
+          });
         }
       }
 
@@ -256,6 +270,7 @@ const getMyFlats = async (req, res) => {
         currentDues,
         arrears,
         arrearsMonth,
+        outstandingDetails,
         role: m.role,
         isActive: isCurrentlyActive,
       });

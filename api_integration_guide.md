@@ -1,318 +1,362 @@
-# MaintainX Mobile App API Integration Guide
+# MaintainX Mobile App REST API Integration Guide
 
-This document provides all necessary details for a mobile developer to integrate the MaintainX backend API.
+This document provides a highly detailed, comprehensive integration guide for the MaintainX REST API backend. It includes descriptions of all query parameters, request headers, parameters, and full production-ready JSON payloads for all 4 main mobile application tabs and context switching.
 
-## Base URL
-**Local Development:** `http://localhost:3000/api`
-*(Note: Change `localhost` to the local IP address of the machine running the server when testing on a physical mobile device, e.g., `http://192.168.1.5:3000/api`)*
+---
 
-## Global Authentication Headers
-All endpoints marked as **Private**, **Admin**, or **Owner** require a Bearer token in the `Authorization` header.
+## 🌐 Base URL & Globals
 
-**Header Format:**
+- **Local Development:** `http://localhost:3000/api`
+- **Device Debugging:** `http://<your_local_ip_address>:3000/api` (e.g. `http://192.168.1.10:3000/api`)
+
+### Global Authentication Header
+All private routes require passing the JSON Web Token (JWT) retrieved during authentication inside the standard Bearer authorization header.
+
 ```http
 Authorization: Bearer <your_jwt_token_here>
 ```
 
 ---
 
-## 1. Authentication (`/auth`)
+## 1. 🏠 Home Tab & Dashboard (`GET /api/dashboard`)
 
-### Register
-**Endpoint:** `POST /auth/register`
-**Access:** Public
-**Description:** Register a new user (either ADMIN or OWNER).
-**Body:**
+### Get Dashboard Details
+*   **Method / Endpoint:** `GET /api/dashboard`
+*   **Access:** Private (Bearer token required)
+*   **Description:** Returns the consolidated dashboard data for the active flat and society context. Includes weather-based greetings, dynamic treasury metrics, active polls, helpline contacts, and recent notices.
+*   **Private Outstanding Dues Block (`myDues`):**
+    *   `outstandingBalance`: Consolidated unpaid dues.
+    *   `dueDateBadge`: Status banner (e.g., `"Overdue by 5 days"` or `"Due in 3 days"`).
+    *   `outstandingDetails`: Month-wise itemized arrears list for detailed ledger screens.
+*   **Response Payload Example:**
 ```json
 {
-  "name": "Ravi",
-  "email": "user@example.com",
-  "password": "secret_password",
-  "societyId": "uuid-of-society",
-  "role": "ADMIN",          // "ADMIN" or "OWNER"
-  "flatNumber": "101",      // Required if role is "OWNER"
-  "adminCode": "A1B2C3D4"   // Required if role is "ADMIN"
-}
-```
-
-### Login
-**Endpoint:** `POST /auth/login`
-**Access:** Public
-**Description:** Authenticate and retrieve a JWT token.
-**Body:**
-```json
-{
-  "email": "user@example.com",
-  "password": "secret_password"
-}
-```
-
-### Get Current User Profile
-**Endpoint:** `GET /auth/me`
-**Access:** Private
-**Description:** Retrieves the logged-in user's profile details based on the JWT token.
-
-### Update Profile
-**Endpoint:** `PUT /auth/me`
-**Access:** Private
-**Description:** Update user profile.
-**Body:** *(All fields are optional)*
-```json
-{
-  "name": "New Name",
-  "phone": "9876543210",
-  "currentPassword": "old_password",
-  "newPassword": "new_password"
-}
-```
-
----
-
-## 2. Societies (`/societies`)
-
-### Register New Society
-**Endpoint:** `POST /societies/`
-**Access:** Public
-**Description:** Creates a new society and returns an `adminCode` which must be saved immediately.
-**Body:**
-```json
-{
-  "name": "Sunshine Apartments",
-  "address": "123 Main Street",
-  "city": "Mumbai"
-}
-```
-
-### Get All Societies
-**Endpoint:** `GET /societies/`
-**Access:** Public
-**Description:** Used for populating dropdowns during user registration.
-
-### Get Society Details
-**Endpoint:** `GET /societies/:id`
-**Access:** Private
-
----
-
-## 3. Flats (`/flats`)
-
-### Add Flat
-**Endpoint:** `POST /flats/`
-**Access:** Admin
-**Body:**
-```json
-{
-  "flatNumber": "101",
-  "floor": 1 // Optional
-}
-```
-
-### Get All Flats
-**Endpoint:** `GET /flats/`
-**Access:** Admin
-**Query Parameters:**
-- `isActive` (boolean, optional)
-- `floor` (number, optional)
-
-### Update Flat
-**Endpoint:** `PUT /flats/:id`
-**Access:** Admin
-**Body:** *(All fields are optional)*
-```json
-{
-  "flatNumber": "102",
-  "floor": 1,
-  "isActive": true
-}
-```
-
-### Deactivate Flat (Soft Delete)
-**Endpoint:** `DELETE /flats/:id`
-**Access:** Admin
-
----
-
-## 4. Expenses (`/expenses`)
-
-### Record an Expense
-**Endpoint:** `POST /expenses/`
-**Access:** Admin
-**Body:**
-```json
-{
-  "category": "ELECTRICITY", // ELECTRICITY, WATER, CLEANING, AMC, REPAIRS, SECURITY, LIFT, OTHER
-  "amount": 5000.00,
-  "month": 4,
-  "year": 2025,
-  "description": "Lobby lighting bill" // Optional
-}
-```
-
-### Get Expenses List
-**Endpoint:** `GET /expenses/`
-**Access:** Private
-**Query Parameters:**
-- `month` (number, optional)
-- `year` (number, optional)
-- `category` (string, optional)
-
-### Get Expenses Summary
-**Endpoint:** `GET /expenses/summary`
-**Access:** Private
-**Query Parameters:**
-- `month` (number, optional)
-- `year` (number, optional)
-
----
-
-## 5. Bills (`/bills`)
-
-### Auto-Generate Monthly Bills
-**Endpoint:** `POST /bills/generate`
-**Access:** Admin
-**Description:** Divides total expenses by active flats and generates bills.
-**Body:**
-```json
-{
-  "month": 4,
-  "year": 2025,
-  "dueDayOfMonth": 10,     // Optional
-  "lateFeeAmount": 50,     // Optional
-  "overrideAmount": 1500   // Optional: Set a fixed amount instead of calculating
-}
-```
-
-### Get All Bills (Admin)
-**Endpoint:** `GET /bills/`
-**Access:** Admin
-**Query Parameters:**
-- `month` (number, optional)
-- `year` (number, optional)
-- `status` (string, optional) - PENDING, PAID, OVERDUE
-
-### Get My Bills (Owner)
-**Endpoint:** `GET /bills/my`
-**Access:** Owner
-**Query Parameters:**
-- `month` (number, optional)
-- `year` (number, optional)
-
-### Update Bill Status Manually
-**Endpoint:** `PATCH /bills/:id/status`
-**Access:** Admin
-**Body:**
-```json
-{
-  "status": "PAID" // PENDING, PAID, OVERDUE
+  "success": true,
+  "data": {
+    "greeting": "Good Evening, Saad",
+    "societyName": "Residenta A Wing",
+    "flatNumber": "101",
+    "myDues": {
+      "outstandingBalance": "₹2,500",
+      "dueDateBadge": "Overdue by 12 days",
+      "hasArrears": true,
+      "arrearsDetail": "₹1,000 overdue from past periods",
+      "dueDate": "2023-09-10T00:00:00.000Z",
+      "outstandingDetails": [
+        {
+          "id": "bill-uuid-1",
+          "month": "September 2023",
+          "amount": "₹1,000",
+          "dueDate": "2023-09-10",
+          "status": "Overdue"
+        },
+        {
+          "id": "bill-uuid-2",
+          "month": "October 2023 Bill",
+          "amount": "₹1,500",
+          "dueDate": "2023-10-10",
+          "status": "Current"
+        }
+      ]
+    },
+    "treasury": {
+      "expectedCollected": "₹375,000",
+      "actualCollected": "₹300,000",
+      "spent": "₹102,000",
+      "netBalance": "₹198,000",
+      "collectionPercentage": 80
+    },
+    "announcements": [
+      {
+        "id": "notice-uuid-1",
+        "tag": "Urgent",
+        "title": "Water Supply Interruption",
+        "timestamp": "Today, 10:00 AM"
+      }
+    ],
+    "polls": [
+      {
+        "id": "poll-uuid-1",
+        "question": "Allow visitor parking inside building premises?",
+        "totalVotes": 48,
+        "isVoted": true,
+        "selectedOption": "YES",
+        "options": [
+          { "option": "YES", "count": 32, "percentage": 67 },
+          { "option": "NO", "count": 16, "percentage": 33 }
+        ]
+      }
+    ],
+    "helpline": [
+      { "id": 1, "name": "Security Gate Guard", "number": "+91 99999 11111", "type": "Urgent" },
+      { "id": 2, "name": "Society Electrician", "number": "+91 99999 22222", "type": "Maintenance" }
+    ]
+  }
 }
 ```
 
 ---
 
-## 6. Payments (`/payments`)
+## 2. 💳 Billing Tab & Payment History (`GET /api/payments/my`)
 
-### Record a Payment
-**Endpoint:** `POST /payments/`
-**Access:** Owner
-**Description:** Paying a bill automatically marks the bill as PAID.
-**Body:**
+### Get Owner Billing & Past Payments History
+*   **Method / Endpoint:** `GET /api/payments/my`
+*   **Access:** Private Owner (Bearer token required)
+*   **Description:** Consolidates active unpaid dues in the header block and loads a searchable, paginated payment transaction ledger.
+*   **Query Parameters:**
+    *   `year` (number, optional): Filters payments only from the specified year (e.g. `?year=2023`).
+    *   `search` (string, optional): Case-insensitive search matches on Transaction ID, Payment Method (e.g. `net` matches NET_BANKING), Amount, and Month names (e.g. `sep` matches September).
+    *   `page` (number, optional, default: `1`): Pagination page offset.
+    *   `limit` (number, optional, default: `12`): Number of records per page.
+*   **Response Payload Example:**
 ```json
 {
-  "billId": "uuid-of-the-bill",
-  "method": "UPI" // UPI, CARD, CASH, NET_BANKING
+  "success": true,
+  "metadata": {
+    "outstandingBalance": "₹2,500",
+    "dueDateBadge": "Overdue by 12 days",
+    "hasArrears": true,
+    "arrearsDetail": "Includes ₹1,000 outstanding arrears from Sep 2023.",
+    "dueDate": "2023-09-10",
+    "dueInDaysText": "Due in 12 days"
+  },
+  "availableYears": [2030, 2023],
+  "pagination": {
+    "totalItems": 2,
+    "currentPage": 1,
+    "totalPages": 1,
+    "limit": 12
+  },
+  "data": [
+    {
+      "id": "pay-uuid-1",
+      "month": "June 2030",
+      "amount": "₹1,500",
+      "paidDate": "Paid Jun 01, 2026",
+      "method": "NET_BANKING",
+      "transactionId": "TXN-EE36336D9424",
+      "receiptNo": "REC-PAY-EE36336D9424"
+    },
+    {
+      "id": "pay-uuid-2",
+      "month": "September 2023",
+      "amount": "₹1,000",
+      "paidDate": "Paid Jun 01, 2026",
+      "method": "UPI",
+      "transactionId": "TXN-51077FE7ADA4",
+      "receiptNo": "REC-PAY-51077FE7ADA4"
+    }
+  ]
 }
 ```
 
-### Get My Payments (Owner)
-**Endpoint:** `GET /payments/my`
-**Access:** Owner
-
-### Get All Payments (Admin)
-**Endpoint:** `GET /payments/`
-**Access:** Admin
-**Query Parameters:**
-- `status` (string, optional) - SUCCESS, FAILED
-- `method` (string, optional)
-
-### Get Collections Report
-**Endpoint:** `GET /payments/report`
-**Access:** Admin
-**Query Parameters:**
-- `month` (number, optional)
-- `year` (number, optional)
+### Record checkout payment (Pay Bill)
+*   **Method / Endpoint:** `POST /api/payments`
+*   **Body:**
+```json
+{
+  "billId": "bill-uuid-here",
+  "method": "UPI" // UPI, NET_BANKING, CARD, CASH
+}
+```
 
 ---
 
-## 7. Notices (`/notices`)
+## 3. ⚖️ Society Expenses Tab (`GET /api/expenses`)
 
-### Create Notice
-**Endpoint:** `POST /notices/`
-**Access:** Admin
-**Body:**
+### Get Society Expenses & Ledger
+*   **Method / Endpoint:** `GET /api/expenses`
+*   **Access:** Private (Bearer token required)
+*   **Description:** Retrieves society spent details, category percentages, last-period relative indicators, and formatted ledger cards.
+*   **Query Parameters:**
+    *   `year` (number, optional): Query all expenses across the target year.
+    *   `month` (number, optional): Query a specific month (requires year).
+    *   `category` (string, optional): Filter by spending category (e.g. `ELECTRICITY`, `WATER`, `CLEANING`, `AMC`, `REPAIRS`, `SECURITY`, `LIFT`, `OTHER`).
+*   **Parameters Fallbacks / Behaviors:**
+    *   *No Parameters:* Defaults to the latest month and year that contains expenses in this society.
+    *   *Year Only Filter (`?year=2023`):* Retrieves all expenses in 2023 across all months. The `metadata.comparisonText` automatically evaluates Year-over-Year spending vs `2022` (e.g., `"↓ 50% vs last year"`).
+    *   *Month & Year Filter (`?month=10&year=2023`):* Retrieves October 2023 expenses, and `metadata.comparisonText` evaluates Month-over-Month spending vs September 2023 (e.g., `"↓ 12% vs last month"`).
+*   **Response Payload Example (Year Filter):**
 ```json
 {
-  "title": "Water Supply Interruption",
-  "body": "Water will be cut off on Saturday 10 AM to 12 PM.",
-  "type": "ALERT" // NOTICE, ANNOUNCEMENT, ALERT, EVENT (Optional)
+  "success": true,
+  "metadata": {
+    "filterPeriod": "2023",
+    "totalExpenses": "₹2,49,954.54",
+    "comparisonText": "↓ 50% vs last year",
+    "breakdown": [
+      {
+        "category": "SECURITY",
+        "label": "Security",
+        "amount": 132954.54,
+        "percentage": 53
+      },
+      {
+        "category": "ELECTRICITY",
+        "label": "Electricity",
+        "amount": 45000,
+        "percentage": 18
+      }
+    ]
+  },
+  "availableMonths": ["Oct 2023", "Sep 2023"],
+  "availableYears": [2023, 2022],
+  "data": [
+    {
+      "id": "exp-uuid-1",
+      "title": "Electricity Bill",
+      "subtitle": "Common areas & lifts",
+      "amount": "₹45,000",
+      "date": "Paid on Oct 05",
+      "category": "ELECTRICITY"
+    }
+  ]
 }
 ```
-
-### Get Notices
-**Endpoint:** `GET /notices/`
-**Access:** Private
-**Query Parameters:**
-- `type` (string, optional)
-- `limit` (number, optional, default: 20)
-
-### Update Notice
-**Endpoint:** `PUT /notices/:id`
-**Access:** Admin
-**Body:**
-```json
-{
-  "title": "Updated Title",
-  "body": "Updated details",
-  "type": "ANNOUNCEMENT"
-}
-```
-
-### Delete Notice
-**Endpoint:** `DELETE /notices/:id`
-**Access:** Admin
 
 ---
 
-## 8. Rules (`/rules`)
+## 4. 📢 Notices & Events Tab (`GET /api/notices`)
 
-### Create Rule
-**Endpoint:** `POST /rules/`
-**Access:** Admin
-**Body:**
+### Get Notices & Alerts List
+*   **Method / Endpoint:** `GET /api/notices`
+*   **Access:** Private (Bearer token required)
+*   **Description:** Returns dynamic notices list. If the database is empty for the society, the backend **automatically auto-seeds 3 default mock notices** matching the UI screen cards.
+*   **Query Parameters:**
+    *   `type` (string, optional): Case-insensitive filter pill mapping:
+        *   `urgent` or `alert` -> maps to database `ALERT`
+        *   `maintenance` or `announcement` -> maps to database `ANNOUNCEMENT`
+        *   `event` -> maps to database `EVENT`
+        *   `notice` -> maps to database `NOTICE`
+        *   `all` or unspecified -> loads all notices.
+*   **Renders Mapped Labels & Dynamic Relative Timestamps:**
+    *   `tag`: maps from `type` (`ALERT` -> `'Urgent'`, `ANNOUNCEMENT` -> `'Maintenance'`, `EVENT` -> `'Event'`).
+    *   `timestamp`: Relative calculated time (e.g. `"Today, 10:00 AM"`, `"Yesterday"`, or `"Oct 10, 2023"`).
+*   **Response Payload Example:**
 ```json
 {
-  "title": "Parking Rules",
-  "description": "Visitor parking is limited to 2 hours.",
-  "order": 1 // Optional sorting order
+  "success": true,
+  "count": 3,
+  "data": [
+    {
+      "id": "notice-uuid-1",
+      "tag": "Urgent",
+      "title": "Water Supply Interruption",
+      "body": "Water supply will be suspended tomorrow from 10 AM to 4 PM for overhead tank cleaning. Please plan ahead and store sufficient water.",
+      "timestamp": "Today, 10:00 AM",
+      "type": "ALERT",
+      "createdAt": "2026-06-01T04:30:00.000Z",
+      "postedBy": {
+        "name": "Saad",
+        "role": "OWNER"
+      }
+    },
+    {
+      "id": "notice-uuid-2",
+      "tag": "Maintenance",
+      "title": "Lift A Servicing",
+      "body": "Lift A in the main wing will be under routine maintenance on Saturday. Please use Lift B during this period.",
+      "timestamp": "Yesterday",
+      "type": "ANNOUNCEMENT",
+      "createdAt": "2026-05-30T18:47:25.892Z",
+      "postedBy": {
+        "name": "Saad",
+        "role": "OWNER"
+      }
+    }
+  ]
 }
 ```
 
-### Get Rules
-**Endpoint:** `GET /rules/`
-**Access:** Private
-**Description:** Returns rules sorted by the `order` field.
+---
 
-### Update Rule
-**Endpoint:** `PUT /rules/:id`
-**Access:** Admin
-**Body:**
+## 5. 👤 Profile & Connected Flats (`/auth`)
+
+### Get Current Logged-in User Profile (`GET /auth/me`)
+*   **Method / Endpoint:** `GET /auth/me`
+*   **Access:** Private (Bearer token required)
+*   **Description:** Returns current user details including their active Flat wing context.
+*   **Response Payload Example:**
 ```json
 {
-  "title": "Updated Rule",
-  "description": "Updated details",
-  "order": 2
+  "success": true,
+  "data": {
+    "id": "user-uuid-1",
+    "societyId": 18,
+    "flatId": "flat-uuid-1",
+    "name": "Saad",
+    "email": "saad.v@example.com",
+    "phone": "+91 98765 43210",
+    "role": "ADMIN", // ADMIN toggle check
+    "isActive": true,
+    "society": {
+      "id": 18,
+      "name": "Residenta",
+      "city": "Mumbai",
+      "address": "101 Mumbai Central"
+    },
+    "flat": {
+      "id": "flat-uuid-1",
+      "flatNumber": "101",
+      "floor": null,
+      "wing": "A" // Displays "Active Wing: Flat A101 • Residenta"
+    }
+  }
 }
 ```
 
-### Delete Rule
-**Endpoint:** `DELETE /rules/:id`
-**Access:** Admin
+### Get My Connected Flats (`GET /auth/my-flats`)
+*   **Method / Endpoint:** `GET /auth/my-flats`
+*   **Access:** Private (Bearer token required)
+*   **Description:** Fetches all flats registered/mapped to the user across societies, including individual due summaries, and an `isActive` boolean indicator to render the "Active" card green badge.
+*   **Response Payload Example:**
+```json
+{
+  "success": true,
+  "count": 1,
+  "data": [
+    {
+      "flatId": "flat-uuid-1",
+      "flatNo": "101",
+      "buildingName": "Residenta",
+      "buildingCode": "900504",
+      "city": "Mumbai",
+      "address": "101 Mumbai Central",
+      "dues": "₹0",
+      "dueDateText": "No Outstanding Dues",
+      "status": "Paid",
+      "currentDues": "₹0",
+      "arrears": "₹0",
+      "arrearsMonth": "",
+      "outstandingDetails": [],
+      "role": "OWNER",
+      "isActive": true // Render green checkmark
+    }
+  ]
+}
+```
+
+### Switch Active Flat Context (`POST /auth/switch-flat/:flatId`)
+*   **Method / Endpoint:** `POST /auth/switch-flat/:flatId`
+*   **Access:** Private (Bearer token required)
+*   **Description:** Switches the active flat and society context of the user inside the database, immediately swapping dues, ledger items, and announcements for all endpoints.
+*   **Parameters:**
+    *   `:flatId` (UUID, required): The target flat UUID to switch context to.
+*   **Response:**
+```json
+{
+  "success": true,
+  "message": "Switched active flat successfully.",
+  "data": {
+    "user": {
+      "id": "user-uuid-1",
+      "societyId": 18,
+      "flatId": "flat-uuid-1",
+      "name": "Saad",
+      "email": "saad.v@example.com",
+      "role": "ADMIN"
+    },
+    "token": "new-jwt-token-with-updated-context-claims"
+  }
+}
+```
