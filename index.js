@@ -34,6 +34,8 @@ app.use('/api/payments',  require('./routes/payments'));
 app.use('/api/notices',   require('./routes/notices'));
 app.use('/api/rules',     require('./routes/rules'));
 app.use('/api/help',      require('./routes/help'));
+app.use('/api/dashboard', require('./routes/dashboard'));
+app.use('/api/polls',     require('./routes/polls'));
 
 // ─── 404 Handler ──────────────────────────────────────────────────────────────
 app.use((req, res) => {
@@ -60,6 +62,54 @@ const start = async () => {
     // For production, use migrations instead
     await sequelize.sync({ alter: process.env.NODE_ENV === 'development' });
     console.log('✅ All tables synced.');
+
+    // Auto-migrate existing users to have UserFlat entries
+    const { User, UserFlat, Society, Poll } = require('./models');
+    const { Op } = require('sequelize');
+    const existingUsersWithFlats = await User.findAll({
+      where: {
+        flatId: { [Op.ne]: null }
+      }
+    });
+    for (const u of existingUsersWithFlats) {
+      await UserFlat.findOrCreate({
+        where: { userId: u.id, flatId: u.flatId },
+        defaults: {
+          societyId: u.societyId,
+          role: u.role === 'ADMIN' ? 'OWNER' : u.role
+        }
+      });
+    }
+    console.log('✅ Existing user-flat relationships auto-migrated successfully.');
+
+    // Auto-seed default active polls for each society
+    const societies = await Society.findAll();
+    for (const s of societies) {
+      const pollCount = await Poll.count({ where: { societyId: s.id } });
+      if (pollCount === 0) {
+        let question = 'Should we install solar panels on the roof of Wing A & B?';
+        let options = ['Yes, go green', 'No, too expensive', 'Undecided'];
+
+        if (s.name.includes('Residenta')) {
+          question = 'Should we upgrade the Clubhouse gym equipment?';
+          options = ['Yes, definitely', 'No, too expensive', 'Undecided'];
+        } else if (s.name.includes('Green Valley')) {
+          question = 'Should we extend the children pool timing to 10 PM?';
+          options = ['Yes, extend hours', 'No, safety hazard', 'Neutral'];
+        } else if (s.name.includes('Sunrise')) {
+          question = 'Should we install dynamic EV Chargers in all parking bays?';
+          options = ['Yes, urgently', 'No, not required yet', 'Undecided'];
+        }
+
+        await Poll.create({
+          societyId: s.id,
+          question,
+          options,
+          isActive: true
+        });
+      }
+    }
+    console.log('✅ Active polls auto-seeded for all societies.');
 
     app.listen(PORT, () => {
       console.log(`\n🚀 MaintainX API running at http://localhost:${PORT}`);

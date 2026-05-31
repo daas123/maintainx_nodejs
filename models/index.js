@@ -9,12 +9,15 @@ const sequelize = require('../config/db');
 const Society         = require('./Society');
 const Flat            = require('./Flat');
 const User            = require('./User');
+const UserFlat        = require('./UserFlat');
 const Expense         = require('./Expense');
 const MaintenanceBill = require('./MaintenanceBill');
 const Payment         = require('./Payment');
 const Notice          = require('./Notice');
 const Rule            = require('./Rule');
 const Faq             = require('./Faq');
+const Poll            = require('./Poll');
+const Vote            = require('./Vote');
 
 // ─── Associations ─────────────────────────────────────────────────────────────
 
@@ -29,6 +32,18 @@ User.belongsTo(Society, { foreignKey: 'societyId', as: 'society' });
 // Flat ↔ User  (one flat → one owner)
 Flat.hasOne(User, { foreignKey: 'flatId', as: 'owner' });
 User.belongsTo(Flat, { foreignKey: 'flatId', as: 'flat' });
+
+// User ↔ UserFlat (One User can have many UserFlats)
+User.hasMany(UserFlat, { foreignKey: 'userId', as: 'userFlats', onDelete: 'CASCADE' });
+UserFlat.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
+// Flat ↔ UserFlat (One Flat can be mapped in many UserFlats)
+Flat.hasMany(UserFlat, { foreignKey: 'flatId', as: 'flatUsers', onDelete: 'CASCADE' });
+UserFlat.belongsTo(Flat, { foreignKey: 'flatId', as: 'flat' });
+
+// Society ↔ UserFlat (One Society can have many UserFlats)
+Society.hasMany(UserFlat, { foreignKey: 'societyId', as: 'societyUsers', onDelete: 'CASCADE' });
+UserFlat.belongsTo(Society, { foreignKey: 'societyId', as: 'society' });
 
 // Society ↔ Expense
 Society.hasMany(Expense, { foreignKey: 'societyId', as: 'expenses', onDelete: 'CASCADE' });
@@ -70,16 +85,31 @@ Rule.belongsTo(Society, { foreignKey: 'societyId', as: 'society' });
 User.hasMany(Rule, { foreignKey: 'updatedById', as: 'updatedRules' });
 Rule.belongsTo(User, { foreignKey: 'updatedById', as: 'updatedBy' });
 
+// Society ↔ Poll
+Society.hasMany(Poll, { foreignKey: 'societyId', as: 'polls', onDelete: 'CASCADE' });
+Poll.belongsTo(Society, { foreignKey: 'societyId', as: 'society' });
+
+// Poll ↔ Vote
+Poll.hasMany(Vote, { foreignKey: 'pollId', as: 'votes', onDelete: 'CASCADE' });
+Vote.belongsTo(Poll, { foreignKey: 'pollId', as: 'poll' });
+
+// User ↔ Vote
+User.hasMany(Vote, { foreignKey: 'userId', as: 'votes', onDelete: 'CASCADE' });
+Vote.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
 // ─── Exports ──────────────────────────────────────────────────────────────────
 module.exports = {
   sequelize,
   Society,
   Flat,
   User,
+  UserFlat,
   Expense,
   MaintenanceBill,
   Payment,
   Notice,
   Rule,
   Faq,
+  Poll,
+  Vote,
 };

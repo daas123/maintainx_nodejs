@@ -1,7 +1,7 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { Op } = require('sequelize');
-const { User, Society, Flat } = require('../models');
+const { User, Society, Flat, UserFlat, MaintenanceBill } = require('../models');
 
 // ─── Helper ───────────────────────────────────────────────────────────────────
 const generateToken = (user) =>
@@ -51,6 +51,15 @@ const register = async (req, res) => {
       name, email, password: hashedPassword,
       phone: phone || null, role: normalizedRole, societyId, flatId,
     });
+
+    if (flatId) {
+      await UserFlat.create({
+        userId: user.id,
+        flatId: flatId,
+        societyId: societyId,
+        role: normalizedRole === 'ADMIN' ? 'OWNER' : normalizedRole,
+      });
+    }
 
     const safeUser = user.toJSON();
     delete safeUser.password;
@@ -150,4 +159,254 @@ const updateMe = async (req, res) => {
   }
 };
 
-module.exports = { register, login, getMe, updateMe };
+// ─── GET /api/auth/my-flats ───────────────────────────────────────────────────
+const getMyFlats = async (req, res) => {
+  try {
+    const { userId } = req.user;
+    const currentUser = await User.findByPk(userId);
+    if (!currentUser) return res.status(404).json({ success: false, message: 'User not found.' });
+
+    const mappings = await UserFlat.findAll({
+      where: { userId },
+      include: [
+        {
+          model: Flat,
+          as: 'flat',
+          attributes: ['id', 'flatNumber', 'wing', 'floor', 'type', 'isActive'],
+        },
+        {
+          model: Society,
+          as: 'society',
+          attributes: ['id', 'name', 'address', 'city', 'pincode', 'buildingCode'],
+        },
+      ],
+    });
+
+    const formattedFlats = [];
+    for (const m of mappings) {
+      const isCurrentlyActive = currentUser.flatId === m.flatId;
+      
+      let duesAmount = '₹0';
+      let dueDateText = 'No Outstanding Dues';
+      let status = 'Paid';
+      let currentDues = '₹0';
+      let arrears = '₹0';
+      let arrearsMonth = '';
+
+      if (m.flatId) {
+        const pendingBills = await MaintenanceBill.findAll({
+          where: { flatId: m.flatId, status: 'PENDING' },
+          order: [['dueDate', 'ASC']],
+        });
+
+        if (pendingBills.length > 0) {
+          const totalSum = pendingBills.reduce((sum, b) => sum + parseFloat(b.totalAmount), 0);
+          duesAmount = `₹${totalSum.toLocaleString('en-IN')}`;
+          status = 'Unpaid';
+
+          // Calculate remaining days
+          const today = new Date();
+          today.setHours(0,0,0,0);
+          const firstDue = new Date(pendingBills[0].dueDate);
+          firstDue.setHours(0,0,0,0);
+          const diffTime = firstDue - today;
+          const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+
+          if (diffDays < 0) {
+            dueDateText = `Overdue by ${Math.abs(diffDays)} days`;
+          } else if (diffDays === 0) {
+            dueDateText = 'Due Today';
+          } else {
+            dueDateText = `Due in ${diffDays} days`;
+          }
+
+          // Arrears calculations
+          const overdueBills = pendingBills.filter(b => new Date(b.dueDate) < today);
+          const currentBillList = pendingBills.filter(b => new Date(b.dueDate) >= today);
+          
+          if (overdueBills.length > 0) {
+            const arrearsSum = overdueBills.reduce((sum, b) => sum + parseFloat(b.totalAmount), 0);
+            arrears = `₹${arrearsSum.toLocaleString('en-IN')}`;
+            
+            // Format arrears months
+            const months = overdueBills.map(b => {
+              const d = new Date(b.dueDate);
+              return d.toLocaleString('en-US', { month: 'short', year: 'numeric' });
+            });
+            arrearsMonth = months.length > 1 ? `${months[0]} - ${months[months.length - 1]}` : months[0];
+          }
+
+          if (currentBillList.length > 0) {
+            const currentSum = currentBillList.reduce((sum, b) => sum + parseFloat(b.totalAmount), 0);
+            currentDues = `₹${currentSum.toLocaleString('en-IN')}`;
+          }
+        }
+      }
+
+      formattedFlats.push({
+        flatId: m.flatId,
+        flatNo: m.flat ? m.flat.flatNumber : 'N/A',
+        buildingName: m.society ? m.society.name : 'Unknown Building',
+        buildingCode: m.society ? m.society.buildingCode : '',
+        city: m.society ? m.society.city : '',
+        address: m.society ? m.society.address : '',
+        dues: duesAmount,
+        dueDateText,
+        status,
+        currentDues,
+        arrears,
+        arrearsMonth,
+        role: m.role,
+        isActive: isCurrentlyActive,
+      });
+    }
+
+    res.json({ success: true, count: formattedFlats.length, data: formattedFlats });
+  } catch (err) {
+    console.error('GetMyFlats error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+// ─── POST /api/auth/switch-flat/:flatId ───────────────────────────────────────
+const switchFlat = async (req, res) => {
+  try {
+    const { userId } = req.user;
+    const { flatId } = req.params;
+
+    if (!flatId) {
+      return res.status(400).json({ success: false, message: 'flatId is required.' });
+    }
+
+    // Verify user owns/is linked to this flat
+    const mapping = await UserFlat.findOne({
+      where: { userId, flatId },
+      include: [
+        { model: Society, as: 'society', attributes: ['id', 'name', 'city'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor'] },
+      ]
+    });
+
+    if (!mapping) {
+      return res.status(403).json({ success: false, message: 'You do not have access to this flat.' });
+    }
+
+    // Update active context on User
+    await User.update(
+      { flatId: mapping.flatId, societyId: mapping.societyId },
+      { where: { id: userId } }
+    );
+
+    // Fetch updated user details
+    const updatedUser = await User.findByPk(userId, {
+      attributes: { exclude: ['password'] },
+      include: [
+        { model: Society, as: 'society', attributes: ['id', 'name', 'city', 'address'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor'] },
+      ],
+    });
+
+    // Generate fresh JWT token
+    const token = generateToken(updatedUser.toJSON());
+
+    res.json({
+      success: true,
+      message: `Active flat switched to Flat ${mapping.flat.flatNumber} in ${mapping.society.name}.`,
+      data: {
+        user: updatedUser,
+        token
+      }
+    });
+  } catch (err) {
+    console.error('SwitchFlat error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+// ─── POST /api/auth/add-flat ──────────────────────────────────────────────────
+const addFlat = async (req, res) => {
+  try {
+    const { userId } = req.user;
+    const { buildingCode, flatNumber } = req.body;
+
+    if (!buildingCode || !flatNumber) {
+      return res.status(400).json({ success: false, message: 'buildingCode and flatNumber are required.' });
+    }
+
+    // 1. Verify building code / society
+    const society = await Society.findOne({ where: { buildingCode } });
+    if (!society) {
+      return res.status(404).json({ success: false, message: 'Building with this code not found.' });
+    }
+
+    // 2. Find or create the flat in that society
+    const [flat, created] = await Flat.findOrCreate({
+      where: {
+        societyId: society.id,
+        flatNumber: String(flatNumber)
+      },
+      defaults: {
+        isActive: true,
+        wing: 'Main',
+        floor: 1,
+        type: 'FLAT'
+      }
+    });
+
+    // 3. Verify if already linked
+    const existingMapping = await UserFlat.findOne({ where: { userId, flatId: flat.id } });
+    if (existingMapping) {
+      // Set as active anyway, and return
+      await User.update({ flatId: flat.id, societyId: society.id }, { where: { id: userId } });
+      const updatedUser = await User.findByPk(userId, {
+        attributes: { exclude: ['password'] },
+        include: [
+          { model: Society, as: 'society', attributes: ['id', 'name', 'city', 'address'] },
+          { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor'] },
+        ],
+      });
+      const token = generateToken(updatedUser.toJSON());
+      return res.json({
+        success: true,
+        message: 'This flat was already connected. It has been set to Active.',
+        data: { user: updatedUser, token }
+      });
+    }
+
+    // 4. Create UserFlat relationship
+    await UserFlat.create({
+      userId,
+      flatId: flat.id,
+      societyId: society.id,
+      role: 'OWNER'
+    });
+
+    // 5. Update active context on User
+    await User.update({ flatId: flat.id, societyId: society.id }, { where: { id: userId } });
+
+    // 6. Fetch updated user details & sign token
+    const updatedUser = await User.findByPk(userId, {
+      attributes: { exclude: ['password'] },
+      include: [
+        { model: Society, as: 'society', attributes: ['id', 'name', 'city', 'address'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor'] },
+      ],
+    });
+
+    const token = generateToken(updatedUser.toJSON());
+
+    res.status(201).json({
+      success: true,
+      message: `Flat ${flatNumber} in ${society.name} added and set to Active!`,
+      data: {
+        user: updatedUser,
+        token
+      }
+    });
+  } catch (err) {
+    console.error('AddFlat error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+module.exports = { register, login, getMe, updateMe, getMyFlats, switchFlat, addFlat };
