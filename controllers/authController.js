@@ -16,48 +16,53 @@ const register = async (req, res) => {
   try {
     const { name, email, password, phone, societyId, role = 'OWNER', flatNumber, adminCode } = req.body;
 
-    if (!name || !email || !password || !societyId) {
-      return res.status(400).json({ success: false, message: 'name, email, password, and societyId are required.' });
+    if (!name || !email || !password) {
+      return res.status(400).json({ success: false, message: 'name, email, and password are required.' });
     }
-
-    const society = await Society.findByPk(societyId);
-    if (!society) return res.status(404).json({ success: false, message: 'Society not found.' });
 
     const existing = await User.findOne({ where: { email } });
     if (existing) return res.status(409).json({ success: false, message: 'Email is already registered.' });
 
     let flatId = null;
+    let resolvedSocietyId = null;
     const normalizedRole = role.toUpperCase();
 
-    if (normalizedRole === 'ADMIN') {
-      if (!adminCode || adminCode !== society.adminCode) {
-        return res.status(403).json({ success: false, message: 'Invalid admin code.' });
-      }
-    } else {
-      if (!flatNumber) {
-        return res.status(400).json({ success: false, message: 'flatNumber is required for owners.' });
-      }
-      const flat = await Flat.findOne({ where: { societyId, flatNumber: String(flatNumber) } });
-      if (!flat) return res.status(404).json({ success: false, message: `Flat ${flatNumber} not found in this society.` });
-      if (!flat.isActive) return res.status(400).json({ success: false, message: 'This flat is not active.' });
+    if (societyId) {
+      resolvedSocietyId = societyId;
+      const society = await Society.findByPk(societyId);
+      if (!society) return res.status(404).json({ success: false, message: 'Society not found.' });
 
-      const flatOwner = await User.findOne({ where: { flatId: flat.id } });
-      if (flatOwner) return res.status(409).json({ success: false, message: 'This flat already has a registered owner.' });
-      flatId = flat.id;
+      if (normalizedRole === 'ADMIN') {
+        if (!adminCode || adminCode !== society.adminCode) {
+          return res.status(403).json({ success: false, message: 'Invalid admin code.' });
+        }
+      } else {
+        if (!flatNumber) {
+          return res.status(400).json({ success: false, message: 'flatNumber is required for owners.' });
+        }
+        const flat = await Flat.findOne({ where: { societyId, flatNumber: String(flatNumber) } });
+        if (!flat) return res.status(404).json({ success: false, message: `Flat ${flatNumber} not found in this society.` });
+        if (!flat.isActive) return res.status(400).json({ success: false, message: 'This flat is not active.' });
+
+        const flatOwner = await User.findOne({ where: { flatId: flat.id } });
+        if (flatOwner) return res.status(409).json({ success: false, message: 'This flat already has a registered owner.' });
+        flatId = flat.id;
+      }
     }
 
     const hashedPassword = await bcrypt.hash(password, 12);
     const user = await User.create({
       name, email, password: hashedPassword,
-      phone: phone || null, role: normalizedRole, societyId, flatId,
+      phone: phone || null, role: normalizedRole, societyId: resolvedSocietyId, flatId,
     });
 
     if (flatId) {
       await UserFlat.create({
         userId: user.id,
         flatId: flatId,
-        societyId: societyId,
+        societyId: resolvedSocietyId,
         role: normalizedRole === 'ADMIN' ? 'OWNER' : normalizedRole,
+        status: 'APPROVED',
       });
     }
 
@@ -267,6 +272,7 @@ const getMyFlats = async (req, res) => {
         dues: duesAmount,
         dueDateText,
         status,
+        approvalStatus: m.status,
         currentDues,
         arrears,
         arrearsMonth,
@@ -342,7 +348,7 @@ const switchFlat = async (req, res) => {
 const addFlat = async (req, res) => {
   try {
     const { userId } = req.user;
-    const { buildingCode, flatNumber } = req.body;
+    const { buildingCode, flatNumber, wing, ownerName } = req.body;
 
     if (!buildingCode || !flatNumber) {
       return res.status(400).json({ success: false, message: 'buildingCode and flatNumber are required.' });
@@ -354,15 +360,15 @@ const addFlat = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Building with this code not found.' });
     }
 
-    // 2. Find or create the flat in that society
+    // 2. Find or create the flat in that society (wing-specific)
     const [flat, created] = await Flat.findOrCreate({
       where: {
         societyId: society.id,
-        flatNumber: String(flatNumber)
+        flatNumber: String(flatNumber),
+        wing: wing || 'Main'
       },
       defaults: {
         isActive: true,
-        wing: 'Main',
         floor: 1,
         type: 'FLAT'
       }
@@ -371,51 +377,37 @@ const addFlat = async (req, res) => {
     // 3. Verify if already linked
     const existingMapping = await UserFlat.findOne({ where: { userId, flatId: flat.id } });
     if (existingMapping) {
-      // Set as active anyway, and return
-      await User.update({ flatId: flat.id, societyId: society.id }, { where: { id: userId } });
-      const updatedUser = await User.findByPk(userId, {
-        attributes: { exclude: ['password'] },
-        include: [
-          { model: Society, as: 'society', attributes: ['id', 'name', 'city', 'address'] },
-          { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor'] },
-        ],
-      });
-      const token = generateToken(updatedUser.toJSON());
-      return res.json({
-        success: true,
-        message: 'This flat was already connected. It has been set to Active.',
-        data: { user: updatedUser, token }
+      return res.status(409).json({
+        success: false,
+        message: `A join request for Flat ${flatNumber} (Wing ${flat.wing}) in ${society.name} is already registered with status: ${existingMapping.status}.`
       });
     }
 
-    // 4. Create UserFlat relationship
+    // 4. Create UserFlat relationship as PENDING
     await UserFlat.create({
       userId,
       flatId: flat.id,
       societyId: society.id,
-      role: 'OWNER'
+      role: 'OWNER',
+      status: 'PENDING'
     });
 
-    // 5. Update active context on User
-    await User.update({ flatId: flat.id, societyId: society.id }, { where: { id: userId } });
-
-    // 6. Fetch updated user details & sign token
-    const updatedUser = await User.findByPk(userId, {
-      attributes: { exclude: ['password'] },
-      include: [
-        { model: Society, as: 'society', attributes: ['id', 'name', 'city', 'address'] },
-        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor'] },
-      ],
-    });
-
-    const token = generateToken(updatedUser.toJSON());
+    // 5. Update owner name on User model if provided
+    if (ownerName) {
+      await User.update({ name: ownerName }, { where: { id: userId } });
+    }
 
     res.status(201).json({
       success: true,
-      message: `Flat ${flatNumber} in ${society.name} added and set to Active!`,
+      message: `Join request for Flat ${flatNumber} (Wing ${flat.wing}) in ${society.name} submitted successfully. Approval is pending from the committee head.`,
       data: {
-        user: updatedUser,
-        token
+        flatId: flat.id,
+        flatNo: flat.flatNumber,
+        wing: flat.wing,
+        buildingName: society.name,
+        buildingCode: society.buildingCode,
+        city: society.city,
+        approvalStatus: 'PENDING'
       }
     });
   } catch (err) {
@@ -424,4 +416,100 @@ const addFlat = async (req, res) => {
   }
 };
 
-module.exports = { register, login, getMe, updateMe, getMyFlats, switchFlat, addFlat };
+// ─── ADMIN ENDPOINTS ────────────────────────────────────────────────────────
+const getPendingRequests = async (req, res) => {
+  try {
+    const { societyId, role } = req.user;
+    if (role !== 'ADMIN') {
+      return res.status(403).json({ success: false, message: 'Only admins can view pending requests.' });
+    }
+
+    const pending = await UserFlat.findAll({
+      where: { societyId, status: 'PENDING' },
+      include: [
+        { model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'wing'] }
+      ]
+    });
+
+    res.json({ success: true, data: pending });
+  } catch (err) {
+    console.error('getPendingRequests error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+const approveRequest = async (req, res) => {
+  try {
+    const { societyId, role } = req.user;
+    if (role !== 'ADMIN') {
+      return res.status(403).json({ success: false, message: 'Only admins can approve requests.' });
+    }
+
+    const { userFlatId } = req.params;
+    const mapping = await UserFlat.findByPk(userFlatId);
+    if (!mapping) {
+      return res.status(404).json({ success: false, message: 'Request not found.' });
+    }
+
+    if (mapping.societyId !== societyId) {
+      return res.status(403).json({ success: false, message: 'You do not have access to approve this request.' });
+    }
+
+    mapping.status = 'APPROVED';
+    await mapping.save();
+
+    // Set User's active flatId/societyId if they don't have one active yet
+    const user = await User.findByPk(mapping.userId);
+    if (user && !user.flatId) {
+      user.flatId = mapping.flatId;
+      user.societyId = mapping.societyId;
+      await user.save();
+    }
+
+    res.json({ success: true, message: 'Request approved successfully.' });
+  } catch (err) {
+    console.error('approveRequest error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+const rejectRequest = async (req, res) => {
+  try {
+    const { societyId, role } = req.user;
+    if (role !== 'ADMIN') {
+      return res.status(403).json({ success: false, message: 'Only admins can reject requests.' });
+    }
+
+    const { userFlatId } = req.params;
+    const mapping = await UserFlat.findByPk(userFlatId);
+    if (!mapping) {
+      return res.status(404).json({ success: false, message: 'Request not found.' });
+    }
+
+    if (mapping.societyId !== societyId) {
+      return res.status(403).json({ success: false, message: 'You do not have access to reject this request.' });
+    }
+
+    mapping.status = 'REJECTED';
+    await mapping.save();
+
+    res.json({ success: true, message: 'Request rejected successfully.' });
+  } catch (err) {
+    console.error('rejectRequest error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+module.exports = {
+  register,
+  login,
+  getMe,
+  updateMe,
+  getMyFlats,
+  switchFlat,
+  addFlat,
+  getPendingRequests,
+  approveRequest,
+  rejectRequest
+};

@@ -27,6 +27,11 @@ const UserFlat = sequelize.define('UserFlat', {
     defaultValue: 'OWNER',
     allowNull: false,
   },
+  status: {
+    type: DataTypes.ENUM('PENDING', 'APPROVED', 'REJECTED'),
+    defaultValue: 'APPROVED',
+    allowNull: false,
+  },
 }, {
   tableName: 'user_flats',
   underscored: true,

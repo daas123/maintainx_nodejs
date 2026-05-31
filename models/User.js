@@ -3,7 +3,7 @@ const sequelize = require('../config/db');
 
 const User = sequelize.define('User', {
   id: { type: DataTypes.UUID, defaultValue: DataTypes.UUIDV4, primaryKey: true },
-  societyId: { type: DataTypes.INTEGER, allowNull: false },
+  societyId: { type: DataTypes.INTEGER, allowNull: true },
   flatId: { type: DataTypes.UUID, allowNull: true },
   name: { type: DataTypes.STRING, allowNull: false },
   email: {
