@@ -78,7 +78,7 @@ const listBills = async (req, res) => {
       where,
       include: [
         {
-          model: Flat, as: 'flat', attributes: ['flatNumber', 'floor'],
+          model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing'],
           include: [{ model: User, as: 'owner', attributes: ['name', 'email', 'phone'] }],
         },
         { model: Payment, as: 'payment', attributes: ['id', 'amount', 'method', 'paidAt', 'status'] },

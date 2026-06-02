@@ -26,6 +26,7 @@ app.get('/', (req, res) => {
 
 // ─── API Routes ───────────────────────────────────────────────────────────────
 app.use('/api/auth',      require('./routes/auth'));
+app.use('/api/admin',     require('./routes/admin'));
 app.use('/api/societies', require('./routes/societies'));
 app.use('/api/flats',     require('./routes/flats'));
 app.use('/api/expenses',  require('./routes/expenses'));
