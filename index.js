@@ -66,6 +66,24 @@ const start = async () => {
     // Auto-migrate existing users to have UserFlat entries
     const { User, UserFlat, Society, Poll } = require('./models');
     const { Op } = require('sequelize');
+
+    // Ensure all existing societies have a unique buildingCode
+    const existingSocieties = await Society.findAll();
+    for (const s of existingSocieties) {
+      if (!s.buildingCode) {
+        let code;
+        let isUnique = false;
+        while (!isUnique) {
+          code = String(100000 + Math.floor(Math.random() * 900000));
+          const duplicate = await Society.findOne({ where: { buildingCode: code } });
+          if (!duplicate) {
+            isUnique = true;
+          }
+        }
+        await s.update({ buildingCode: code });
+        console.log(`✅ Generated buildingCode ${code} for Society: ${s.name}`);
+      }
+    }
     const existingUsersWithFlats = await User.findAll({
       where: {
         flatId: { [Op.ne]: null }
