@@ -59,9 +59,8 @@ const start = async () => {
     await sequelize.authenticate();
     console.log('✅ PostgreSQL connected.');
 
-    // alter:true safely updates existing tables to match models (dev only)
-    // For production, use migrations instead
-    await sequelize.sync({ alter: process.env.NODE_ENV === 'development' });
+    // alter:true safely updates existing tables to match models
+    await sequelize.sync({ alter: true });
     console.log('✅ All tables synced.');
 
     // Auto-migrate existing users to have UserFlat entries
