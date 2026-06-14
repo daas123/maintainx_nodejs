@@ -43,6 +43,21 @@ const listExpenses = async (req, res) => {
     const { month, year, category } = req.query;
     const societyId = req.user.societyId;
 
+    if (!societyId) {
+      return res.json({
+        success: true,
+        metadata: {
+          filterPeriod: '',
+          totalExpenses: '₹0',
+          comparisonText: '0% vs last month',
+          breakdown: []
+        },
+        availableMonths: [],
+        availableYears: [new Date().getFullYear()],
+        data: []
+      });
+    }
+
     // 1. Identify target month and year to query
     let targetMonth = month ? parseInt(month) : null;
     let targetYear = year ? parseInt(year) : null;

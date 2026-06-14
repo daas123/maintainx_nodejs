@@ -61,6 +61,10 @@ const listNotices = async (req, res) => {
     const societyId = req.user.societyId;
     const userId = req.user.userId;
 
+    if (!societyId) {
+      return res.json({ success: true, count: 0, data: [] });
+    }
+
     // 1. Check if notices exist for this society. If not, auto-seed defaults.
     let notices = await Notice.findAll({
       where: { societyId },

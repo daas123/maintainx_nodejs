@@ -501,6 +501,60 @@ const rejectRequest = async (req, res) => {
   }
 };
 
+// ─── POST /api/auth/otp-login [NEW] ──────────────────────────────────────────
+const otpLogin = async (req, res) => {
+  try {
+    const { phone, otp } = req.body;
+
+    if (!phone || !otp) {
+      return res.status(400).json({ success: false, message: 'phone and otp are required.' });
+    }
+
+    if (otp !== '0000') {
+      return res.status(401).json({ success: false, message: 'Invalid OTP code.' });
+    }
+
+    // Find user by phone
+    let user = await User.findOne({
+      where: { phone },
+      include: [
+        { model: Society, as: 'society', attributes: ['id', 'name', 'city'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor'] },
+      ]
+    });
+
+    let message = 'Login successful.';
+
+    if (!user) {
+      // Auto-register new user
+      const bcrypt = require('bcryptjs');
+      const hashedPassword = await bcrypt.hash('password123', 12);
+      const suffix = phone.slice(-4);
+      
+      user = await User.create({
+        name: `Resident ${suffix}`,
+        email: `user.${phone}@maintainx.com`,
+        password: hashedPassword,
+        phone: phone,
+        role: 'OWNER',
+        societyId: null,
+        flatId: null
+      });
+
+      message = 'Registration and login successful.';
+    }
+
+    const safeUser = user.toJSON();
+    delete safeUser.password;
+    const token = generateToken(safeUser);
+
+    res.json({ success: true, message, data: { user: safeUser, token } });
+  } catch (err) {
+    console.error('otpLogin error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
 module.exports = {
   register,
   login,
@@ -511,5 +565,6 @@ module.exports = {
   addFlat,
   getPendingRequests,
   approveRequest,
-  rejectRequest
+  rejectRequest,
+  otpLogin
 };

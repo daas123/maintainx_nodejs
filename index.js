@@ -239,6 +239,15 @@ const start = async () => {
     await sequelize.sync({ alter: true });
     console.log('✅ All tables synced.');
 
+    // Drop NOT NULL constraints for optional fields in production
+    try {
+      await sequelize.query('ALTER TABLE users ALTER COLUMN society_id DROP NOT NULL;');
+      await sequelize.query('ALTER TABLE users ALTER COLUMN flat_id DROP NOT NULL;');
+      console.log('✅ Users table database constraints altered successfully.');
+    } catch (dbErr) {
+      console.log('ℹ️ Database constraint alter note:', dbErr.message);
+    }
+
     // Auto-migrate existing users to have UserFlat entries
     const { User, UserFlat, Society, Poll } = require('./models');
     const { Op } = require('sequelize');

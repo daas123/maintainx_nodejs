@@ -21,8 +21,13 @@ const createRule = async (req, res) => {
 // ─── GET /api/rules ───────────────────────────────────────────────────────────
 const listRules = async (req, res) => {
   try {
+    const societyId = req.user.societyId;
+    if (!societyId) {
+      return res.json({ success: true, count: 0, data: [] });
+    }
+
     const rules = await Rule.findAll({
-      where: { societyId: req.user.societyId },
+      where: { societyId },
       include: [{ model: User, as: 'updatedBy', attributes: ['name'] }],
       order: [['order', 'ASC'], ['createdAt', 'ASC']],
     });

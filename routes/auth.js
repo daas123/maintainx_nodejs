@@ -9,12 +9,14 @@ const {
   addFlat,
   getPendingRequests,
   approveRequest,
-  rejectRequest
+  rejectRequest,
+  otpLogin
 } = require('../controllers/authController');
 const { verifyToken } = require('../middleware/auth');
 
 router.post('/register', register);
 router.post('/login', login);
+router.post('/otp-login', otpLogin);
 router.get('/me', verifyToken, getMe);
 router.put('/me', verifyToken, updateMe);
 

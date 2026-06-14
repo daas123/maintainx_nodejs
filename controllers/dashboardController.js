@@ -35,6 +35,45 @@ const getDashboardData = async (req, res) => {
   try {
     const { userId, societyId, flatId } = req.user;
 
+    if (!societyId) {
+      return res.json({
+        success: true,
+        data: {
+          userHeader: {
+            name: req.user.name ? req.user.name.split(' ')[0] : 'Resident',
+            flatNumber: 'N/A',
+            societyName: 'No Active Society',
+          },
+          weather: {
+            greeting: 'Good Day',
+            temperature: '--',
+            condition: 'N/A',
+            aqi: 0,
+          },
+          myDues: {
+            totalDues: 0.00,
+            dueDateBadge: 'No Dues',
+            hasArrears: false,
+            arrearsDetail: null,
+            dueDate: '',
+            outstandingDetails: []
+          },
+          treasury: {
+            expectedCollected: 0,
+            actualCollected: 0,
+            spent: 0,
+            netBalance: 0,
+            collectionPercentage: 0,
+            statusText: 'No society context active.',
+          },
+          quickActions: [],
+          opinionPoll: null,
+          emergencyContacts: [],
+          announcements: [],
+        }
+      });
+    }
+
     // 1. Fetch User details with flat & society
     const user = await User.findByPk(userId, {
       include: [
