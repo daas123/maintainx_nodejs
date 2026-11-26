@@ -199,7 +199,10 @@ const myPayments = async (req, res) => {
       include: [{
         model: MaintenanceBill,
         as: 'bill',
-        attributes: ['month', 'year', 'totalAmount'],
+        attributes: [
+          'id', 'month', 'year', 'baseAmount', 'lateFee',
+          'fineAmount', 'fineReason', 'deductionAmount', 'deductionReason', 'totalAmount'
+        ],
         include: [{ model: Flat, as: 'flat', attributes: ['flatNumber'] }]
       }],
       order: [['paidAt', 'DESC']],
@@ -220,7 +223,13 @@ const myPayments = async (req, res) => {
         paidDate: `Paid ${paidDate}`,
         method: p.method,
         transactionId: p.transactionId,
-        receiptNo: `REC-PAY-${p.transactionId ? p.transactionId.replace('TXN-', '') : p.id.slice(0, 6)}`
+        receiptNo: `REC-PAY-${p.transactionId ? p.transactionId.replace('TXN-', '') : p.id.slice(0, 6)}`,
+        baseAmount: p.bill ? parseFloat(p.bill.baseAmount || 0) : parseFloat(p.amount),
+        lateFee: p.bill ? parseFloat(p.bill.lateFee || 0) : 0,
+        fineAmount: p.bill ? parseFloat(p.bill.fineAmount || 0) : 0,
+        fineReason: p.bill ? p.bill.fineReason || '' : '',
+        deductionAmount: p.bill ? parseFloat(p.bill.deductionAmount || 0) : 0,
+        deductionReason: p.bill ? p.bill.deductionReason || '' : '',
       };
     });
 

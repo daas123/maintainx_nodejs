@@ -181,4 +181,50 @@ const updateBillStatus = async (req, res) => {
   }
 };
 
-module.exports = { generateBills, listBills, myBills, getBill, updateBillStatus };
+// ─── PATCH /api/bills/:id/adjust (Admin imposes fine or applies deduction) ────
+const adjustBill = async (req, res) => {
+  try {
+    const { fineAmount, fineReason, deductionAmount, deductionReason, lateFee, baseAmount } = req.body;
+    const bill = await MaintenanceBill.findByPk(req.params.id, {
+      include: [
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'wing'] },
+      ],
+    });
+
+    if (!bill || bill.societyId !== req.user.societyId) {
+      return res.status(404).json({ success: false, message: 'Bill not found.' });
+    }
+    if (bill.status === 'PAID') {
+      return res.status(400).json({ success: false, message: 'Cannot adjust a bill that is already paid.' });
+    }
+
+    const currentBase = baseAmount !== undefined ? parseFloat(baseAmount) : parseFloat(bill.baseAmount);
+    const currentFine = fineAmount !== undefined ? parseFloat(fineAmount) : parseFloat(bill.fineAmount || 0);
+    const currentDeduction = deductionAmount !== undefined ? parseFloat(deductionAmount) : parseFloat(bill.deductionAmount || 0);
+    const currentLateFee = lateFee !== undefined ? parseFloat(lateFee) : parseFloat(bill.lateFee || 0);
+
+    const calculatedTotal = parseFloat((currentBase + currentLateFee + currentFine - currentDeduction).toFixed(2));
+    const totalAmount = Math.max(0, calculatedTotal);
+
+    await bill.update({
+      baseAmount: currentBase,
+      fineAmount: currentFine,
+      fineReason: fineReason !== undefined ? fineReason : bill.fineReason,
+      deductionAmount: currentDeduction,
+      deductionReason: deductionReason !== undefined ? deductionReason : bill.deductionReason,
+      lateFee: currentLateFee,
+      totalAmount,
+    });
+
+    res.json({
+      success: true,
+      message: 'Bill adjusted successfully with itemized columns.',
+      data: bill,
+    });
+  } catch (err) {
+    console.error('AdjustBill error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+module.exports = { generateBills, listBills, myBills, getBill, updateBillStatus, adjustBill };

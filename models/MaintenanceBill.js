@@ -9,6 +9,10 @@ const MaintenanceBill = sequelize.define('MaintenanceBill', {
   year: { type: DataTypes.INTEGER, allowNull: false },
   baseAmount: { type: DataTypes.DECIMAL(12, 2), allowNull: false },
   lateFee: { type: DataTypes.DECIMAL(12, 2), defaultValue: 0 },
+  fineAmount: { type: DataTypes.DECIMAL(12, 2), defaultValue: 0 },
+  fineReason: { type: DataTypes.STRING, allowNull: true },
+  deductionAmount: { type: DataTypes.DECIMAL(12, 2), defaultValue: 0 },
+  deductionReason: { type: DataTypes.STRING, allowNull: true },
   totalAmount: { type: DataTypes.DECIMAL(12, 2), allowNull: false },
   dueDate: { type: DataTypes.DATE, allowNull: false },
   status: {

@@ -1,10 +1,11 @@
 const router = require('express').Router();
 const { getPendingRequests, approveRequest, rejectRequest } = require('../controllers/authController');
-const { generateBills, listBills, updateBillStatus } = require('../controllers/billController');
+const { generateBills, listBills, updateBillStatus, adjustBill } = require('../controllers/billController');
 const { createExpense, listExpenses } = require('../controllers/expenseController');
 const { createNotice, deleteNotice } = require('../controllers/noticeController');
 const { createRule, deleteRule } = require('../controllers/ruleController');
 const { listFlats } = require('../controllers/flatController');
+const { createIncome, listIncomes, deleteIncome } = require('../controllers/incomeController');
 
 const { verifyToken } = require('../middleware/auth');
 const { requireAdmin } = require('../middleware/roleCheck');
@@ -25,10 +26,16 @@ router.get('/flats', listFlats);
 router.get('/bills', listBills);
 router.post('/bills/generate', generateBills);
 router.patch('/bills/:id/status', updateBillStatus);
+router.patch('/bills/:id/adjust', adjustBill);
 
 // Society expenses
 router.get('/expenses', listExpenses);
 router.post('/expenses', createExpense);
+
+// Other society revenue (Shop rent, terrace rent, etc.)
+router.get('/incomes', listIncomes);
+router.post('/incomes', createIncome);
+router.delete('/incomes/:id', deleteIncome);
 
 // Notice board manager
 router.post('/notices', createNotice);

@@ -11,6 +11,7 @@ const Flat            = require('./Flat');
 const User            = require('./User');
 const UserFlat        = require('./UserFlat');
 const Expense         = require('./Expense');
+const Income          = require('./Income');
 const MaintenanceBill = require('./MaintenanceBill');
 const Payment         = require('./Payment');
 const Notice          = require('./Notice');
@@ -52,6 +53,14 @@ Expense.belongsTo(Society, { foreignKey: 'societyId', as: 'society' });
 // User ↔ Expense  (who created this expense entry)
 User.hasMany(Expense, { foreignKey: 'createdById', as: 'createdExpenses' });
 Expense.belongsTo(User, { foreignKey: 'createdById', as: 'createdBy' });
+
+// Society ↔ Income (Other revenue: shop rent, hall, terrace)
+Society.hasMany(Income, { foreignKey: 'societyId', as: 'incomes', onDelete: 'CASCADE' });
+Income.belongsTo(Society, { foreignKey: 'societyId', as: 'society' });
+
+// User ↔ Income (who recorded this income)
+User.hasMany(Income, { foreignKey: 'createdById', as: 'createdIncomes' });
+Income.belongsTo(User, { foreignKey: 'createdById', as: 'createdBy' });
 
 // Society ↔ MaintenanceBill
 Society.hasMany(MaintenanceBill, { foreignKey: 'societyId', as: 'bills', onDelete: 'CASCADE' });
@@ -105,6 +114,7 @@ module.exports = {
   User,
   UserFlat,
   Expense,
+  Income,
   MaintenanceBill,
   Payment,
   Notice,

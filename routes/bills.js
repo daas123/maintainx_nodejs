@@ -1,5 +1,5 @@
 const router = require('express').Router();
-const { generateBills, listBills, myBills, getBill, updateBillStatus } = require('../controllers/billController');
+const { generateBills, listBills, myBills, getBill, updateBillStatus, adjustBill } = require('../controllers/billController');
 const { verifyToken } = require('../middleware/auth');
 const { requireAdmin } = require('../middleware/roleCheck');
 
@@ -10,5 +10,6 @@ router.get('/my', myBills);                         // Owner: own bills (must co
 router.get('/', requireAdmin, listBills);
 router.get('/:id', getBill);
 router.patch('/:id/status', requireAdmin, updateBillStatus);
+router.patch('/:id/adjust', requireAdmin, adjustBill);
 
 module.exports = router;

@@ -149,6 +149,12 @@ const getDashboardData = async (req, res) => {
             id: b.id,
             month: isOverdue ? monthName : `${monthName} Bill`,
             amount: `₹${parseFloat(b.totalAmount).toLocaleString('en-IN')}`,
+            baseAmount: parseFloat(b.baseAmount || 0),
+            lateFee: parseFloat(b.lateFee || 0),
+            fineAmount: parseFloat(b.fineAmount || 0),
+            fineReason: b.fineReason || '',
+            deductionAmount: parseFloat(b.deductionAmount || 0),
+            deductionReason: b.deductionReason || '',
             dueDate: b.dueDate ? b.dueDate.toISOString().split('T')[0] : '',
             status: isOverdue ? 'Overdue' : 'Current'
           };
