@@ -332,7 +332,7 @@ const getDashboardData = async (req, res) => {
         quickActions: [
           { id: 'raise_ticket', label: 'Raise Ticket', icon: 'wrench' },
           { id: 'track_support', label: 'Track Support', icon: 'clipboard' },
-          { id: 'amenities', label: 'Amenities', icon: 'beach_umbrella' },
+          { id: 'billing', label: 'Billing', icon: 'receipt' },
           { id: 'committee', label: 'Committee', icon: 'group' },
           { id: 'rules', label: 'Rules', icon: 'gavel' },
           { id: 'events', label: 'Events', icon: 'calendar' },
