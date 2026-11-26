@@ -13,7 +13,14 @@ const MaintenanceBill = sequelize.define('MaintenanceBill', {
   fineReason: { type: DataTypes.STRING, allowNull: true },
   deductionAmount: { type: DataTypes.DECIMAL(12, 2), defaultValue: 0 },
   deductionReason: { type: DataTypes.STRING, allowNull: true },
+  breakdown: {
+    type: DataTypes.JSON,
+    allowNull: true,
+    defaultValue: [],
+  },
   totalAmount: { type: DataTypes.DECIMAL(12, 2), allowNull: false },
+  billNo: { type: DataTypes.STRING, allowNull: true },
+  billDate: { type: DataTypes.DATE, allowNull: true },
   dueDate: { type: DataTypes.DATE, allowNull: false },
   status: {
     type: DataTypes.ENUM('PENDING', 'PAID', 'OVERDUE'),

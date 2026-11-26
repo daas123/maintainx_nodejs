@@ -1,10 +1,85 @@
 const { fn, col } = require('sequelize');
-const { MaintenanceBill, Flat, User, Expense, Payment } = require('../models');
+const { MaintenanceBill, Flat, User, Expense, Payment, Society } = require('../models');
+
+// Helper: convert number to words (Indian Currency formatting)
+const numberToWords = (num) => {
+  const a = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten',
+    'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const b = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+
+  const n = Math.floor(Math.abs(num));
+  if (n === 0) return 'Rs. Zero Only';
+
+  const inWords = (val) => {
+    let str = '';
+    if (val >= 10000000) {
+      str += inWords(Math.floor(val / 10000000)) + ' Crore ';
+      val %= 10000000;
+    }
+    if (val >= 100000) {
+      str += inWords(Math.floor(val / 100000)) + ' Lakh ';
+      val %= 100000;
+    }
+    if (val >= 1000) {
+      str += inWords(Math.floor(val / 1000)) + ' Thousand ';
+      val %= 1000;
+    }
+    if (val >= 100) {
+      str += inWords(Math.floor(val / 100)) + ' Hundred ';
+      val %= 100;
+    }
+    if (val > 0) {
+      if (val < 20) str += a[val];
+      else str += b[Math.floor(val / 10)] + (val % 10 ? ' ' + a[val % 10] : '');
+    }
+    return str.trim();
+  };
+
+  return `Rs. ${inWords(n)} Only`;
+};
+
+// Helper: Statutory Model Co-op Society Maintenance Breakout (Maharashtra / National Co-op Standard)
+const generateStatutoryBreakdown = (baseAmount) => {
+  const base = parseFloat(baseAmount) || 0;
+  // Standard statutory split of Base Maintenance:
+  // 1. Maintenance Charges (Service: Cleaning, Electricity, Water, Security) ~60%
+  // 2. Sinking Fund ~5%
+  // 3. Repairs & Maintenance Fund ~15%
+  // 4. Two Wheeler Parking ~5%
+  // 5. Four Wheeler Parking ~15%
+  const maintenanceCharges = Math.round(base * 0.60);
+  const sinkingFund = Math.round(base * 0.05);
+  const repairsFund = Math.round(base * 0.15);
+  const twoWheeler = Math.round(base * 0.05);
+  const fourWheeler = base - (maintenanceCharges + sinkingFund + repairsFund + twoWheeler);
+
+  return [
+    { sr: 1, particulars: 'MAINTENANCE CHARGES (Electricity, Water, Cleaning, Security)', amount: maintenanceCharges, category: 'MAINTENANCE' },
+    { sr: 2, particulars: 'SINKING FUND', amount: sinkingFund, category: 'SINKING_FUND' },
+    { sr: 3, particulars: 'REPAIRS & MAINTENANCE FUND', amount: repairsFund, category: 'REPAIRS' },
+    { sr: 4, particulars: 'TWO WHEELER PARKING CHARGES', amount: twoWheeler, category: 'PARKING_2W' },
+    { sr: 5, particulars: 'FOUR WHEELER PARKING CHARGES', amount: fourWheeler, category: 'PARKING_4W' },
+  ];
+};
+
+const ensureBreakdownWithFine = (breakdown, baseAmount, fineAmount, fineReason) => {
+  let list = (breakdown && breakdown.length) ? [...breakdown] : generateStatutoryBreakdown(baseAmount);
+  list = list.filter(item => !item.particulars.startsWith('PENALTY / FINE') && !item.particulars.startsWith('FINE:'));
+  if (fineAmount && parseFloat(fineAmount) > 0) {
+    list.push({
+      sr: list.length + 1,
+      particulars: `PENALTY / FINE: ${fineReason || 'Society Rules Violation'}`,
+      amount: parseFloat(fineAmount),
+      category: 'PENALTY',
+    });
+  }
+  return list;
+};
 
 // ─── POST /api/bills/generate ─────────────────────────────────────────────────
 const generateBills = async (req, res) => {
   try {
-    const { month, year, dueDayOfMonth = 10, lateFeeAmount = 0, overrideAmount } = req.body;
+    const { month, year, dueDayOfMonth = 25, lateFeeAmount = 0, overrideAmount, breakdown: customBreakdown } = req.body;
     const societyId = req.user.societyId;
 
     if (!month || !year) {
@@ -21,6 +96,8 @@ const generateBills = async (req, res) => {
     let baseAmount;
     if (overrideAmount !== undefined) {
       baseAmount = parseFloat(overrideAmount);
+    } else if (req.body.amount !== undefined) {
+      baseAmount = parseFloat(req.body.amount);
     } else {
       const aggregate = await Expense.findOne({
         where: { societyId, month: m, year: y },
@@ -39,16 +116,43 @@ const generateBills = async (req, res) => {
 
     const lateFee = parseFloat(lateFeeAmount);
     const totalAmount = parseFloat((baseAmount + lateFee).toFixed(2));
+    const billDate = new Date(y, m - 1, 1);
     const dueDate = new Date(y, m - 1, parseInt(dueDayOfMonth));
+
+    // Construct statutory breakdown
+    const billBreakdown = (customBreakdown && Array.isArray(customBreakdown) && customBreakdown.length > 0)
+      ? customBreakdown
+      : generateStatutoryBreakdown(baseAmount);
 
     let created = 0, skipped = 0;
 
-    for (const flat of flats) {
+    for (let i = 0; i < flats.length; i++) {
+      const flat = flats[i];
       const exists = await MaintenanceBill.findOne({ where: { flatId: flat.id, month: m, year: y } });
       if (exists) { skipped++; continue; }
+
+      // Generate authentic bill number e.g. 124\23-24
+      const fyStart = y.toString().slice(-2);
+      const fyEnd = (y + 1).toString().slice(-2);
+      const billNo = `${100 + i + 1}\\${fyStart}-${fyEnd}`;
+
       await MaintenanceBill.create({
-        societyId, flatId: flat.id, month: m, year: y,
-        baseAmount, lateFee, totalAmount, dueDate, status: 'PENDING',
+        societyId,
+        flatId: flat.id,
+        month: m,
+        year: y,
+        billNo,
+        billDate,
+        dueDate,
+        baseAmount,
+        breakdown: billBreakdown,
+        lateFee,
+        fineAmount: 0,
+        fineReason: null,
+        deductionAmount: 0,
+        deductionReason: null,
+        totalAmount,
+        status: 'PENDING',
       });
       created++;
     }
@@ -56,7 +160,17 @@ const generateBills = async (req, res) => {
     res.status(201).json({
       success: true,
       message: `Bills generated: ${created} created, ${skipped} already existed.`,
-      data: { month: m, year: y, baseAmount, lateFee, totalAmount, dueDate, created, skipped },
+      data: {
+        month: m,
+        year: y,
+        baseAmount,
+        breakdown: billBreakdown,
+        lateFee,
+        totalAmount,
+        dueDate,
+        created,
+        skipped,
+      },
     });
   } catch (err) {
     console.error('GenerateBills error:', err);
@@ -86,7 +200,14 @@ const listBills = async (req, res) => {
       order: [['year', 'DESC'], ['month', 'DESC'], [{ model: Flat, as: 'flat' }, 'flatNumber', 'ASC']],
     });
 
-    const data = bills.map((b) => b.toJSON());
+    const data = bills.map((b) => {
+      const json = b.toJSON();
+      json.breakdown = ensureBreakdownWithFine(json.breakdown, json.baseAmount, json.fineAmount, json.fineReason);
+      json.amountInWords = numberToWords(json.totalAmount);
+      json.amount = parseFloat(json.totalAmount);
+      return json;
+    });
+
     const summary = {
       total: data.length,
       paid: data.filter((b) => b.status === 'PAID').length,
@@ -123,7 +244,14 @@ const myBills = async (req, res) => {
       order: [['year', 'DESC'], ['month', 'DESC']],
     });
 
-    const data = bills.map((b) => b.toJSON());
+    const data = bills.map((b) => {
+      const json = b.toJSON();
+      json.breakdown = ensureBreakdownWithFine(json.breakdown, json.baseAmount, json.fineAmount, json.fineReason);
+      json.amountInWords = numberToWords(json.totalAmount);
+      json.amount = parseFloat(json.totalAmount);
+      return json;
+    });
+
     const totalDue = data.filter((b) => b.status !== 'PAID').reduce((s, b) => s + parseFloat(b.totalAmount), 0);
     const totalPaid = data.filter((b) => b.status === 'PAID').reduce((s, b) => s + parseFloat(b.totalAmount), 0);
 
@@ -153,7 +281,13 @@ const getBill = async (req, res) => {
     if (req.user.role === 'OWNER' && bill.flatId !== req.user.flatId) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
-    res.json({ success: true, data: bill });
+
+    const data = bill.toJSON();
+    data.breakdown = ensureBreakdownWithFine(data.breakdown, data.baseAmount, data.fineAmount, data.fineReason);
+    data.amountInWords = numberToWords(data.totalAmount);
+    data.amount = parseFloat(data.totalAmount);
+
+    res.json({ success: true, data });
   } catch (err) {
     console.error('GetBill error:', err);
     res.status(500).json({ success: false, message: 'Internal server error.' });
@@ -184,7 +318,12 @@ const updateBillStatus = async (req, res) => {
 // ─── PATCH /api/bills/:id/adjust (Admin imposes fine or applies deduction) ────
 const adjustBill = async (req, res) => {
   try {
-    const { fineAmount, fineReason, deductionAmount, deductionReason, lateFee, baseAmount } = req.body;
+    const fineAmount = req.body.fineAmount !== undefined ? req.body.fineAmount : req.body.fine;
+    const fineReason = req.body.fineReason !== undefined ? req.body.fineReason : req.body.reason;
+    const deductionAmount = req.body.deductionAmount !== undefined ? req.body.deductionAmount : req.body.deduction;
+    const deductionReason = req.body.deductionReason !== undefined ? req.body.deductionReason : req.body.deductionNote;
+    const baseAmount = req.body.baseAmount !== undefined ? req.body.baseAmount : req.body.customAmount;
+    const { lateFee, breakdown } = req.body;
     const bill = await MaintenanceBill.findByPk(req.params.id, {
       include: [
         { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'wing'] },
@@ -206,8 +345,16 @@ const adjustBill = async (req, res) => {
     const calculatedTotal = parseFloat((currentBase + currentLateFee + currentFine - currentDeduction).toFixed(2));
     const totalAmount = Math.max(0, calculatedTotal);
 
+    let updatedBreakdown = breakdown;
+    if (!updatedBreakdown && baseAmount !== undefined) {
+      updatedBreakdown = generateStatutoryBreakdown(currentBase);
+    } else if (!updatedBreakdown) {
+      updatedBreakdown = bill.breakdown && bill.breakdown.length ? bill.breakdown : generateStatutoryBreakdown(currentBase);
+    }
+
     await bill.update({
       baseAmount: currentBase,
+      breakdown: updatedBreakdown,
       fineAmount: currentFine,
       fineReason: fineReason !== undefined ? fineReason : bill.fineReason,
       deductionAmount: currentDeduction,
@@ -216,10 +363,15 @@ const adjustBill = async (req, res) => {
       totalAmount,
     });
 
+    const data = bill.toJSON();
+    data.breakdown = ensureBreakdownWithFine(data.breakdown, currentBase, currentFine, fineReason !== undefined ? fineReason : bill.fineReason);
+    data.amountInWords = numberToWords(totalAmount);
+    data.amount = totalAmount;
+
     res.json({
       success: true,
-      message: 'Bill adjusted successfully with itemized columns.',
-      data: bill,
+      message: 'Bill adjusted successfully with statutory breakout and fine at the end.',
+      data,
     });
   } catch (err) {
     console.error('AdjustBill error:', err);
@@ -227,4 +379,13 @@ const adjustBill = async (req, res) => {
   }
 };
 
-module.exports = { generateBills, listBills, myBills, getBill, updateBillStatus, adjustBill };
+module.exports = {
+  generateBills,
+  listBills,
+  myBills,
+  getBill,
+  updateBillStatus,
+  adjustBill,
+  numberToWords,
+  generateStatutoryBreakdown,
+};

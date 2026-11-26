@@ -12,6 +12,7 @@ const createIncome = async (req, res) => {
       year,
       paymentMethod = 'NET_BANKING',
       notes,
+      isRecurring = false,
     } = req.body;
     const societyId = req.user.societyId;
     const createdById = req.user.userId;
@@ -30,6 +31,7 @@ const createIncome = async (req, res) => {
     }
 
     const receiptNo = `REC-INC-${Date.now().toString().slice(-6)}`;
+    const recurring = isRecurring === true || isRecurring === 'true' || isRecurring === 1;
 
     const income = await Income.create({
       societyId,
@@ -43,6 +45,7 @@ const createIncome = async (req, res) => {
       paymentMethod: paymentMethod.toUpperCase(),
       receiptNo,
       notes: notes ? notes.trim() : null,
+      isRecurring: recurring,
     });
 
     res.status(201).json({
@@ -60,7 +63,55 @@ const createIncome = async (req, res) => {
 const listIncomes = async (req, res) => {
   try {
     const { month, year, category } = req.query;
-    const where = { societyId: req.user.societyId };
+    const societyId = req.user.societyId;
+    const targetMonth = month ? parseInt(month) : null;
+    const targetYear = year ? parseInt(year) : null;
+
+    // Auto-replicate recurring incomes for target period if not already present
+    if (societyId && targetMonth && targetYear) {
+      const targetPeriod = targetYear * 12 + targetMonth;
+      const recurringIncomes = await Income.findAll({
+        where: { societyId, isRecurring: true }
+      });
+
+      const processedKeys = new Set();
+      for (const rec of recurringIncomes) {
+        const recPeriod = rec.year * 12 + rec.month;
+        if (recPeriod <= targetPeriod) {
+          const key = `${rec.category}_${rec.title}_${rec.amount}`;
+          if (!processedKeys.has(key)) {
+            processedKeys.add(key);
+            const exists = await Income.findOne({
+              where: {
+                societyId,
+                month: targetMonth,
+                year: targetYear,
+                title: rec.title,
+              }
+            });
+            if (!exists) {
+              const receiptNo = `REC-INC-${Date.now().toString().slice(-6)}`;
+              await Income.create({
+                societyId,
+                createdById: rec.createdById,
+                title: rec.title,
+                amount: rec.amount,
+                category: rec.category,
+                payerName: rec.payerName,
+                month: targetMonth,
+                year: targetYear,
+                paymentMethod: rec.paymentMethod,
+                receiptNo,
+                notes: rec.notes,
+                isRecurring: true,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    const where = { societyId };
 
     if (month) where.month = parseInt(month);
     if (year) where.year = parseInt(year);

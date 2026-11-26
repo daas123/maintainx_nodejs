@@ -1,5 +1,6 @@
 const { Op } = require('sequelize');
 const { User, Society, Flat, MaintenanceBill, Expense, Payment, Notice, Poll, Vote } = require('../models');
+const { generateStatutoryBreakdown, numberToWords } = require('./billController');
 
 // Default announcements to auto-seed if the database table is empty for the society
 const defaultAnnouncements = [
@@ -148,13 +149,17 @@ const getDashboardData = async (req, res) => {
           return {
             id: b.id,
             month: isOverdue ? monthName : `${monthName} Bill`,
+            billNo: b.billNo || `${b.month}/${b.year}`,
+            billDate: b.billDate ? b.billDate.toISOString().split('T')[0] : `${b.year}-${String(b.month).padStart(2, '0')}-01`,
             amount: `₹${parseFloat(b.totalAmount).toLocaleString('en-IN')}`,
             baseAmount: parseFloat(b.baseAmount || 0),
+            breakdown: b.breakdown && b.breakdown.length > 0 ? b.breakdown : generateStatutoryBreakdown(b.baseAmount),
             lateFee: parseFloat(b.lateFee || 0),
             fineAmount: parseFloat(b.fineAmount || 0),
             fineReason: b.fineReason || '',
             deductionAmount: parseFloat(b.deductionAmount || 0),
             deductionReason: b.deductionReason || '',
+            amountInWords: numberToWords(b.totalAmount),
             dueDate: b.dueDate ? b.dueDate.toISOString().split('T')[0] : '',
             status: isOverdue ? 'Overdue' : 'Current'
           };

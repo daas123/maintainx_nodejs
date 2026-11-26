@@ -19,6 +19,7 @@ const Expense = sequelize.define('Expense', {
     validate: { min: 1, max: 12 },
   },
   year: { type: DataTypes.INTEGER, allowNull: false },
+  isRecurring: { type: DataTypes.BOOLEAN, defaultValue: false },
 }, { tableName: 'expenses', underscored: true });
 
 module.exports = Expense;

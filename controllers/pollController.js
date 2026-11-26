@@ -170,7 +170,8 @@ const castVote = async (req, res) => {
  */
 const createPoll = async (req, res) => {
   try {
-    const { question, options, societyId } = req.body;
+    const { question, options } = req.body;
+    const societyId = req.body.societyId || req.user?.societyId;
 
     if (!question || !options || !societyId) {
       return res.status(400).json({ success: false, message: 'question, options, and societyId are required.' });

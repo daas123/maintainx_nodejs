@@ -504,7 +504,8 @@ const rejectRequest = async (req, res) => {
 // ─── POST /api/auth/otp-login [NEW] ──────────────────────────────────────────
 const otpLogin = async (req, res) => {
   try {
-    const { phone, otp } = req.body;
+    const phone = req.body.phone || req.body.mobile;
+    const { otp } = req.body;
 
     if (!phone || !otp) {
       return res.status(400).json({ success: false, message: 'phone and otp are required.' });

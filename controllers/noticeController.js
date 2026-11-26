@@ -5,7 +5,9 @@ const VALID_TYPES = ['NOTICE', 'ANNOUNCEMENT', 'ALERT', 'EVENT'];
 // ─── POST /api/notices ────────────────────────────────────────────────────────
 const createNotice = async (req, res) => {
   try {
-    const { title, body, type = 'NOTICE' } = req.body;
+    const title = req.body.title;
+    const body = req.body.body || req.body.content;
+    const type = req.body.type || 'NOTICE';
     if (!title || !body) {
       return res.status(400).json({ success: false, message: 'title and body are required.' });
     }

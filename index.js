@@ -243,7 +243,9 @@ const start = async () => {
     try {
       await sequelize.query('ALTER TABLE users ALTER COLUMN society_id DROP NOT NULL;');
       await sequelize.query('ALTER TABLE users ALTER COLUMN flat_id DROP NOT NULL;');
-      console.log('✅ Users table database constraints altered successfully.');
+      await sequelize.query('ALTER TABLE expenses ADD COLUMN IF NOT EXISTS is_recurring BOOLEAN DEFAULT FALSE;');
+      await sequelize.query('ALTER TABLE incomes ADD COLUMN IF NOT EXISTS is_recurring BOOLEAN DEFAULT FALSE;');
+      console.log('✅ Database constraints and recurring columns verified successfully.');
     } catch (dbErr) {
       console.log('ℹ️ Database constraint alter note:', dbErr.message);
     }

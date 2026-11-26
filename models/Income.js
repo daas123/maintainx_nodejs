@@ -28,6 +28,7 @@ const Income = sequelize.define('Income', {
   },
   receiptNo: { type: DataTypes.STRING, allowNull: true },
   notes: { type: DataTypes.TEXT, allowNull: true },
+  isRecurring: { type: DataTypes.BOOLEAN, defaultValue: false },
 }, { tableName: 'incomes', underscored: true });
 
 module.exports = Income;

@@ -6,7 +6,7 @@ const VALID_CATEGORIES = ['ELECTRICITY', 'WATER', 'CLEANING', 'AMC', 'REPAIRS', 
 // ─── POST /api/expenses ───────────────────────────────────────────────────────
 const createExpense = async (req, res) => {
   try {
-    const { category, amount, description, month, year } = req.body;
+    const { category, amount, description, month, year, isRecurring } = req.body;
     const societyId = req.user.societyId;
 
     if (!category || amount === undefined || !month || !year) {
@@ -21,10 +21,13 @@ const createExpense = async (req, res) => {
     const m = parseInt(month);
     if (m < 1 || m > 12) return res.status(400).json({ success: false, message: 'month must be 1–12.' });
 
+    const recurring = isRecurring === true || isRecurring === 'true' || isRecurring === 1;
+
     const expense = await Expense.create({
       societyId, createdById: req.user.userId, category: cat,
       amount: parseFloat(amount), description: description || null,
       month: m, year: parseInt(year),
+      isRecurring: recurring,
     });
 
     const result = await Expense.findByPk(expense.id, {
@@ -82,6 +85,46 @@ const listExpenses = async (req, res) => {
         order: [['year', 'DESC']]
       });
       targetYear = latestExpense ? latestExpense.year : new Date().getFullYear();
+    }
+
+    // Auto-replicate recurring expenses for target period if not already present
+    if (societyId && targetMonth && targetYear) {
+      const targetPeriod = targetYear * 12 + targetMonth;
+      const recurringExpenses = await Expense.findAll({
+        where: { societyId, isRecurring: true }
+      });
+
+      const processedKeys = new Set();
+      for (const rec of recurringExpenses) {
+        const recPeriod = rec.year * 12 + rec.month;
+        if (recPeriod <= targetPeriod) {
+          const key = `${rec.category}_${rec.description || ''}_${rec.amount}`;
+          if (!processedKeys.has(key)) {
+            processedKeys.add(key);
+            const exists = await Expense.findOne({
+              where: {
+                societyId,
+                month: targetMonth,
+                year: targetYear,
+                category: rec.category,
+                description: rec.description || null,
+              }
+            });
+            if (!exists) {
+              await Expense.create({
+                societyId,
+                createdById: rec.createdById,
+                category: rec.category,
+                amount: rec.amount,
+                description: rec.description,
+                month: targetMonth,
+                year: targetYear,
+                isRecurring: true,
+              });
+            }
+          }
+        }
+      }
     }
 
     // 2. Query expenses for the selected period
@@ -211,7 +254,8 @@ const listExpenses = async (req, res) => {
         subtitle,
         amount: `₹${parseFloat(e.amount).toLocaleString('en-IN')}`,
         date: `Paid on ${formattedDate}`,
-        category: e.category
+        category: e.category,
+        isRecurring: e.isRecurring === true,
       };
     });
 

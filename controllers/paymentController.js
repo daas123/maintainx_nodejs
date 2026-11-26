@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { Payment, MaintenanceBill, User, Flat } = require('../models');
 const sequelize = require('../config/db');
+const { generateStatutoryBreakdown, numberToWords } = require('./billController');
 
 // ─── POST /api/payments  (Owner pays a bill) ──────────────────────────────────
 const payBill = async (req, res) => {
@@ -200,7 +201,7 @@ const myPayments = async (req, res) => {
         model: MaintenanceBill,
         as: 'bill',
         attributes: [
-          'id', 'month', 'year', 'baseAmount', 'lateFee',
+          'id', 'month', 'year', 'billNo', 'billDate', 'dueDate', 'baseAmount', 'breakdown', 'lateFee',
           'fineAmount', 'fineReason', 'deductionAmount', 'deductionReason', 'totalAmount'
         ],
         include: [{ model: Flat, as: 'flat', attributes: ['flatNumber'] }]
@@ -215,21 +216,29 @@ const myPayments = async (req, res) => {
       const billMonth = p.bill ? fullMonthNames[p.bill.month - 1] + " " + p.bill.year : 'Unknown Month';
       
       const paidDate = p.paidAt ? new Date(p.paidAt).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }) : '';
+      const baseVal = p.bill ? parseFloat(p.bill.baseAmount || 0) : parseFloat(p.amount);
+      const totalVal = p.bill ? parseFloat(p.bill.totalAmount || p.amount) : parseFloat(p.amount);
       
       return {
         id: p.id,
         month: billMonth,
+        billNo: p.bill?.billNo || `${p.bill?.month || 1}/${p.bill?.year || 2026}`,
+        billDate: p.bill?.billDate ? p.bill.billDate.toISOString().split('T')[0] : '',
         amount: `₹${parseFloat(p.amount).toLocaleString('en-IN')}`,
         paidDate: `Paid ${paidDate}`,
         method: p.method,
         transactionId: p.transactionId,
         receiptNo: `REC-PAY-${p.transactionId ? p.transactionId.replace('TXN-', '') : p.id.slice(0, 6)}`,
-        baseAmount: p.bill ? parseFloat(p.bill.baseAmount || 0) : parseFloat(p.amount),
+        baseAmount: baseVal,
+        breakdown: p.bill?.breakdown && p.bill.breakdown.length > 0
+          ? p.bill.breakdown
+          : generateStatutoryBreakdown(baseVal),
         lateFee: p.bill ? parseFloat(p.bill.lateFee || 0) : 0,
         fineAmount: p.bill ? parseFloat(p.bill.fineAmount || 0) : 0,
         fineReason: p.bill ? p.bill.fineReason || '' : '',
         deductionAmount: p.bill ? parseFloat(p.bill.deductionAmount || 0) : 0,
         deductionReason: p.bill ? p.bill.deductionReason || '' : '',
+        amountInWords: numberToWords(totalVal),
       };
     });
 
