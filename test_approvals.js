@@ -78,9 +78,29 @@ async function runApprovalIntegrationTests() {
     process.exit(1);
   }
 
-  // 3. Register a NEW USER without any flat/society link
-  console.log('\n[3] Registering new user without any initial building link...');
+  // 3. Register a NEW USER: verify unlinked registration is REJECTED, and valid registration requires flat & building
+  console.log('\n[3] Testing strict resident registration (no unlinked accounts allowed)...');
   try {
+    // 3A. Attempt without building/flat -> MUST FAIL
+    const unlinkedRes = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Unlinked Resident',
+        email: `unlinked_${randomSuffix}@maintainx.com`,
+        password: testPassword,
+        phone: `99901${Math.floor(10000 + Math.random() * 90000)}`
+      })
+    });
+    const unlinkedData = await unlinkedRes.json();
+    if (unlinkedRes.status === 400 && !unlinkedData.success) {
+      console.log('   ✅ PASS: Unlinked resident registration was rejected with 400 as expected.');
+    } else {
+      console.error('   ❌ FAIL: Server permitted unlinked resident registration!', unlinkedData);
+      process.exit(1);
+    }
+
+    // 3B. Register with building and flat -> MUST SUCCEED with flat and building linked
     const res = await fetch(`${baseUrl}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -88,7 +108,9 @@ async function runApprovalIntegrationTests() {
         name: 'New Resident',
         email: testEmail,
         password: testPassword,
-        phone: `99900${Math.floor(10000 + Math.random() * 90000)}`
+        phone: `99900${Math.floor(10000 + Math.random() * 90000)}`,
+        buildingCode: buildingCode,
+        flatNumber: '101'
       })
     });
     const data = await res.json();
@@ -96,10 +118,10 @@ async function runApprovalIntegrationTests() {
       userToken = data.data.token;
       const user = data.data.user;
       console.log(`   - Registered successfully! Name: ${user.name}, SocietyID: ${user.societyId}, FlatID: ${user.flatId}`);
-      if (user.societyId === null && user.flatId === null) {
-        console.log('   ✅ PASS: Registered user is successfully in NULL state (unlinked).');
+      if (user.societyId !== null && user.flatId !== null) {
+        console.log('   ✅ PASS: Resident account was strictly created WITH building and flat!');
       } else {
-        console.error('   ❌ FAIL: User was registered with a society or flat link!');
+        console.error('   ❌ FAIL: Resident user has null society or flat!');
         process.exit(1);
       }
     } else {

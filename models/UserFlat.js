@@ -32,6 +32,20 @@ const UserFlat = sequelize.define('UserFlat', {
     defaultValue: 'APPROVED',
     allowNull: false,
   },
+  notes: {
+    type: DataTypes.STRING,
+    allowNull: true,
+  },
+  approvalDate: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    field: 'approval_date',
+  },
+  approvedById: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    field: 'approved_by_id',
+  },
 }, {
   tableName: 'user_flats',
   underscored: true,

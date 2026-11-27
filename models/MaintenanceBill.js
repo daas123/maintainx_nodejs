@@ -27,6 +27,11 @@ const MaintenanceBill = sequelize.define('MaintenanceBill', {
     defaultValue: 'PENDING',
     allowNull: false,
   },
+  statusHistory: {
+    type: DataTypes.JSON,
+    allowNull: true,
+    defaultValue: [],
+  },
 }, {
   tableName: 'maintenance_bills',
   underscored: true,

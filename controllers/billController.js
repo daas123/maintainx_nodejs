@@ -188,7 +188,7 @@ const listBills = async (req, res) => {
     if (status) where.status = status.toUpperCase();
     if (flatId) where.flatId = flatId;
 
-    const bills = await MaintenanceBill.findAll({
+    const rawBills = await MaintenanceBill.findAll({
       where,
       include: [
         {
@@ -199,6 +199,17 @@ const listBills = async (req, res) => {
       ],
       order: [['year', 'DESC'], ['month', 'DESC'], [{ model: Flat, as: 'flat' }, 'flatNumber', 'ASC']],
     });
+
+    // Strictly ensure only ONE collection entry per flat for this billing cycle
+    const seenFlatCycles = new Set();
+    const bills = [];
+    for (const b of rawBills) {
+      const key = `${b.flatId}-${b.month}-${b.year}`;
+      if (!seenFlatCycles.has(key)) {
+        seenFlatCycles.add(key);
+        bills.push(b);
+      }
+    }
 
     const data = bills.map((b) => {
       const json = b.toJSON();
@@ -297,7 +308,7 @@ const getBill = async (req, res) => {
 // ─── PATCH /api/bills/:id/status  (Admin override) ───────────────────────────
 const updateBillStatus = async (req, res) => {
   try {
-    const { status } = req.body;
+    const { status, reason, changedBy, changedByPhone, fromAccount } = req.body;
     const validStatuses = ['PENDING', 'PAID', 'OVERDUE'];
     if (!status || !validStatuses.includes(status.toUpperCase())) {
       return res.status(400).json({ success: false, message: `status must be one of: ${validStatuses.join(', ')}` });
@@ -307,8 +318,26 @@ const updateBillStatus = async (req, res) => {
     if (!bill || bill.societyId !== req.user.societyId) {
       return res.status(404).json({ success: false, message: 'Bill not found.' });
     }
-    await bill.update({ status: status.toUpperCase() });
-    res.json({ success: true, message: 'Bill status updated.', data: bill });
+
+    const prevStatus = bill.status;
+    const history = Array.isArray(bill.statusHistory) ? [...bill.statusHistory] : [];
+    const logEntry = {
+      id: Date.now().toString(),
+      previousStatus: prevStatus,
+      newStatus: status.toUpperCase(),
+      reason: reason || 'Manual Admin Override',
+      changedBy: changedBy || req.user.name || 'Admin',
+      changedByPhone: changedByPhone || req.user.phone || '',
+      fromAccount: fromAccount || `${req.user.name || 'Admin'} (${req.user.phone || req.user.role || 'Admin'})`,
+      timestamp: new Date().toISOString(),
+    };
+    history.unshift(logEntry);
+
+    await bill.update({
+      status: status.toUpperCase(),
+      statusHistory: history,
+    });
+    res.json({ success: true, message: 'Bill status updated with audit log.', data: bill });
   } catch (err) {
     console.error('UpdateBillStatus error:', err);
     res.status(500).json({ success: false, message: 'Internal server error.' });
