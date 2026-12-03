@@ -1,7 +1,7 @@
 const router = require('express').Router();
 const { getPendingRequests, approveRequest, rejectRequest } = require('../controllers/authController');
 const { generateBills, listBills, updateBillStatus, adjustBill } = require('../controllers/billController');
-const { createExpense, listExpenses } = require('../controllers/expenseController');
+const { createExpense, listExpenses, updateExpense, deleteExpense } = require('../controllers/expenseController');
 const { createNotice, deleteNotice } = require('../controllers/noticeController');
 const { createRule, deleteRule } = require('../controllers/ruleController');
 const { listFlats, manualRegisterFlat, getFlatAccounts, unlinkFlatAccount, updateFlatAccountsLimit } = require('../controllers/flatController');
@@ -35,6 +35,8 @@ router.patch('/bills/:id/adjust', adjustBill);
 // Society expenses
 router.get('/expenses', listExpenses);
 router.post('/expenses', createExpense);
+router.put('/expenses/:id', updateExpense);
+router.delete('/expenses/:id', deleteExpense);
 
 // Other society revenue (Shop rent, terrace rent, etc.)
 router.get('/incomes', listIncomes);

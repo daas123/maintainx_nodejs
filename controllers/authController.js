@@ -128,12 +128,17 @@ const register = async (req, res) => {
       }
 
       // Determine approval requirement:
-      // If flat already has attached active user(s), no other person can directly register unless admin approves!
-      const isManualPreApproved = flat.registrationSource === 'ADMIN_MANUAL' &&
-        phone && flat.ownerPhone &&
-        String(phone).trim() === String(flat.ownerPhone).trim();
+      // If flat has pre-registered owner phone matching the applicant's mobile number, auto-approve immediately!
+      const cleanPhone = phone ? String(phone).trim() : null;
+      const isOwnerPhoneMatch = Boolean(
+        cleanPhone && flat.ownerPhone && cleanPhone === String(flat.ownerPhone).trim()
+      );
+      const isManualPreApproved = isOwnerPhoneMatch || flat.registrationSource === 'ADMIN_MANUAL';
 
-      const requiresAdminApproval = existingApprovedUsers.length > 0 && !isManualPreApproved;
+      const requiresAdminApproval = isOwnerPhoneMatch ? false : (existingApprovedUsers.length > 0 && !isManualPreApproved);
+
+      // Auto-elevate to ADMIN if flat has building admin clearance
+      const finalRole = (flat.isBuildingAdmin && isOwnerPhoneMatch) ? 'ADMIN' : normalizedRole;
 
       flatId = flat.id;
 
@@ -143,7 +148,7 @@ const register = async (req, res) => {
         email,
         password: hashedPassword,
         phone: phone || null,
-        role: normalizedRole,
+        role: finalRole,
         societyId: resolvedSocietyId,
         // If requires approval, flatId is null until admin approves
         flatId: requiresAdminApproval ? null : flatId,
@@ -152,25 +157,27 @@ const register = async (req, res) => {
       const existingResidentName = existingApprovedUsers[0]?.user?.name || flat.ownerName || 'Existing Resident';
       const requestNotes = requiresAdminApproval
         ? `Additional resident account request on Flat ${cleanFlatNo} (${cleanWing}). Flat already occupied by ${existingResidentName}.`
-        : (isManualPreApproved ? `Pre-approved by Admin manual registration.` : `Primary registered resident for Flat ${cleanFlatNo}.`);
+        : (isOwnerPhoneMatch
+            ? `Pre-approved without admin intervention (Mobile matched registered flat owner).`
+            : (isManualPreApproved ? `Pre-approved by Admin manual registration.` : `Primary registered resident for Flat ${cleanFlatNo}.`));
 
       await UserFlat.create({
         userId: user.id,
         flatId: flatId,
         societyId: resolvedSocietyId,
-        role: normalizedRole === 'ADMIN' ? 'OWNER' : normalizedRole,
+        role: finalRole === 'ADMIN' ? 'OWNER' : finalRole,
         status: requiresAdminApproval ? 'PENDING' : 'APPROVED',
         notes: requestNotes,
         approvalDate: requiresAdminApproval ? null : new Date(),
       });
 
-      // If primary resident, mark flat as app registered
+      // If primary resident or auto-approved owner, mark flat as app registered
       if (!requiresAdminApproval) {
         await flat.update({
           ownerName: flat.ownerName || name,
           ownerPhone: flat.ownerPhone || (phone || null),
           isAppRegistered: true,
-          residentType: normalizedRole === 'TENANT' ? 'TENANT' : 'OWNER',
+          residentType: finalRole === 'TENANT' ? 'TENANT' : 'OWNER',
           registrationSource: isManualPreApproved ? 'ADMIN_MANUAL' : 'APP_SELF',
         });
       }
@@ -254,6 +261,44 @@ const login = async (req, res) => {
 
     const safeUser = user.toJSON();
     delete safeUser.password;
+
+    // Check if user's phone matches any pre-registered flat ownerPhone
+    if (user.phone && user.role !== 'SUPER_ADMIN') {
+      const cleanPhone = String(user.phone).trim();
+      const matchedFlats = await Flat.findAll({
+        where: {
+          societyId: user.societyId,
+          ownerPhone: cleanPhone,
+        },
+      });
+
+      for (const mf of matchedFlats) {
+        const [mapping, created] = await UserFlat.findOrCreate({
+          where: { userId: user.id, flatId: mf.id },
+          defaults: {
+            societyId: mf.societyId,
+            role: 'OWNER',
+            status: 'APPROVED',
+            approvalDate: new Date(),
+            notes: 'Auto-approved: Phone matches pre-registered flat owner mobile number.',
+          },
+        });
+        if (!created && mapping.status === 'PENDING') {
+          mapping.status = 'APPROVED';
+          mapping.approvalDate = new Date();
+          await mapping.save();
+        }
+        if (mf.isBuildingAdmin && user.role !== 'ADMIN') {
+          user.role = 'ADMIN';
+          await user.save();
+          safeUser.role = 'ADMIN';
+        }
+        if (!user.flatId) {
+          user.flatId = mf.id;
+          await user.save();
+        }
+      }
+    }
 
     // Check if resident has approved or pending flat attachment
     if (user.role !== 'ADMIN') {
@@ -722,29 +767,111 @@ const otpLogin = async (req, res) => {
       return res.status(401).json({ success: false, message: 'Invalid OTP code.' });
     }
 
+    // Auto-seed demo accounts if demo test numbers are used and database was wiped
+    if (['9876543210', '8888888888', '7777777777'].includes(phone)) {
+      const demoExists = await User.findOne({ where: { phone } });
+      if (!demoExists) {
+        try {
+          const { seedDemoDatabase } = require('../seeder');
+          await seedDemoDatabase(false);
+        } catch (seedErr) {
+          console.error('Auto demo seed on otpLogin error:', seedErr.message);
+        }
+      }
+    }
+
     // Find user by phone
     let user = await User.findOne({
       where: { phone },
       include: [
         { model: Society, as: 'society', attributes: ['id', 'name', 'city'] },
-        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'ownerPhone', 'isBuildingAdmin'] },
       ]
     });
 
     let message = 'Login successful.';
 
-    if (!user) {
-      const cleanFlatNo = flatNumber ? String(flatNumber).trim() : null;
-      const bCode = buildingCode ? String(buildingCode).trim() : null;
+    if (user) {
+      // If user exists, check if their phone matches any pre-registered flat owner phone
+      const matchedFlats = await Flat.findAll({
+        where: {
+          societyId: user.societyId,
+          ownerPhone: String(phone).trim(),
+        },
+      });
 
-      // STRICT VALIDATION: Refuse to create a resident account without flat and building!
-      if (!cleanFlatNo || (!societyId && !bCode)) {
-        return res.status(400).json({
-          success: false,
-          isUnregistered: true,
-          message: 'No registered resident account found for this mobile number. Every resident account must include a building and flat number to be created.',
+      for (const mf of matchedFlats) {
+        const [mapping, created] = await UserFlat.findOrCreate({
+          where: { userId: user.id, flatId: mf.id },
+          defaults: {
+            societyId: mf.societyId,
+            role: 'OWNER',
+            status: 'APPROVED',
+            approvalDate: new Date(),
+            notes: 'Auto-approved: Mobile matches pre-registered flat owner phone.',
+          },
         });
+        if (!created && mapping.status === 'PENDING') {
+          mapping.status = 'APPROVED';
+          mapping.approvalDate = new Date();
+          await mapping.save();
+        }
+        if (mf.isBuildingAdmin && user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN') {
+          user.role = 'ADMIN';
+          await user.save();
+        }
       }
+    } else {
+      const cleanPhone = String(phone).trim();
+      // Check if this mobile number is pre-registered on any flat in Neon DB
+      const preRegisteredFlats = await Flat.findAll({
+        where: { ownerPhone: cleanPhone },
+        include: [{ model: Society, as: 'society' }],
+      });
+
+      if (preRegisteredFlats.length > 0) {
+        const primaryFlat = preRegisteredFlats[0];
+        const primarySociety = primaryFlat.society;
+        const bcrypt = require('bcryptjs');
+        const hashedPassword = await bcrypt.hash('password123', 12);
+        const residentName = name || primaryFlat.ownerName || `Resident ${cleanPhone.slice(-4)}`;
+        const userRole = primaryFlat.isBuildingAdmin ? 'ADMIN' : 'OWNER';
+
+        user = await User.create({
+          name: residentName,
+          email: `user.${cleanPhone}@maintainx.com`,
+          password: hashedPassword,
+          phone: cleanPhone,
+          role: userRole,
+          societyId: primaryFlat.societyId,
+          flatId: primaryFlat.id,
+        });
+
+        for (const pf of preRegisteredFlats) {
+          await UserFlat.create({
+            userId: user.id,
+            flatId: pf.id,
+            societyId: pf.societyId,
+            role: 'OWNER',
+            status: 'APPROVED',
+            approvalDate: new Date(),
+            notes: 'Auto-approved: Phone matches pre-registered flat owner phone.',
+          });
+          await pf.update({ isAppRegistered: true });
+        }
+        message = `Welcome! Your mobile number was pre-verified and linked to Flat ${primaryFlat.flatNumber} with immediate approval.`;
+      } else {
+        const cleanFlatNo = flatNumber ? String(flatNumber).trim() : null;
+        const bCode = buildingCode ? String(buildingCode).trim() : null;
+
+        // STRICT VALIDATION: Refuse to create a resident account without flat and building!
+        if (!cleanFlatNo || (!societyId && !bCode)) {
+          return res.status(400).json({
+            success: false,
+            isUnregistered: true,
+            message: 'No registered resident account found for this mobile number. Every resident account must include a building and flat number to be created.',
+          });
+        }
 
       // Resolve society
       let society = null;
@@ -783,30 +910,48 @@ const otpLogin = async (req, res) => {
         });
       }
 
+      const isOwnerPhoneMatch = Boolean(
+        flat.ownerPhone && phone && String(flat.ownerPhone).trim() === String(phone).trim()
+      );
+      const isPreApproved = isOwnerPhoneMatch || flat.registrationSource === 'ADMIN_MANUAL';
+      const initialStatus = isPreApproved ? 'APPROVED' : 'PENDING';
+      const userRole = (flat.isBuildingAdmin && isOwnerPhoneMatch) ? 'ADMIN' : 'OWNER';
+
       const bcrypt = require('bcryptjs');
       const hashedPassword = await bcrypt.hash('password123', 12);
       const suffix = phone.slice(-4);
-      const residentName = name || `Resident ${suffix}`;
+      const residentName = name || (flat.ownerName ? flat.ownerName : `Resident ${suffix}`);
 
       user = await User.create({
         name: residentName,
         email: `user.${phone}@maintainx.com`,
         password: hashedPassword,
         phone: phone,
-        role: 'OWNER',
+        role: userRole,
         societyId: society.id,
-        flatId: flat.id,
+        flatId: isPreApproved ? flat.id : null,
       });
 
       await UserFlat.create({
         userId: user.id,
         flatId: flat.id,
         societyId: society.id,
-        role: 'OWNER',
-        status: 'PENDING',
+        role: userRole === 'ADMIN' ? 'OWNER' : userRole,
+        status: initialStatus,
+        approvalDate: isPreApproved ? new Date() : null,
+        notes: isPreApproved
+          ? 'Auto-approved: Mobile matches pre-registered flat owner phone.'
+          : 'Resident registration via OTP (pending building approval)',
       });
 
-      message = `Resident account created and linked to Flat ${flat.flatNumber} in ${society.name}.`;
+      if (isPreApproved) {
+        await flat.update({ isAppRegistered: true });
+      }
+
+      message = isPreApproved
+        ? `Account verified and linked to Flat ${flat.flatNumber} without admin approval (Owner Mobile Match).`
+        : `Resident account created and linked to Flat ${flat.flatNumber} in ${society.name}.`;
+      }
     }
 
     const safeUser = user.toJSON();

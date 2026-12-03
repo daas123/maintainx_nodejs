@@ -227,6 +227,22 @@ const listExpenses = async (req, res) => {
     const availableMonths = allExpenses.map(e => `${monthNamesList[e.month - 1]} ${e.year}`);
     const uniqueYears = Array.from(new Set(allExpenses.map(e => e.year))).sort((a, b) => b - a);
 
+    // Check if target period has already been billed into maintenance bills
+    const { MaintenanceBill } = require('../models');
+    const billedPeriodCount = await MaintenanceBill.count({
+      where: {
+        societyId,
+        month: targetMonth,
+        year: targetYear,
+      },
+    });
+    const isPeriodBilled = billedPeriodCount > 0;
+
+    const now = new Date();
+    const currentMonth = now.getMonth() + 1;
+    const currentYear = now.getFullYear();
+    const isCurrentPeriod = targetMonth === currentMonth && targetYear === currentYear;
+
     // 6. Format Expense Ledger items exactly as shown in the mobile card design
     const formattedLedger = expenses.map(e => {
       let title = e.description || e.category;
@@ -247,15 +263,23 @@ const listExpenses = async (req, res) => {
       }
 
       const formattedDate = new Date(e.createdAt).toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
+      const isItemCurrentMonth = e.month === currentMonth && e.year === currentYear;
+      const isItemEditable = isItemCurrentMonth && !isPeriodBilled;
       
       return {
         id: e.id,
         title,
         subtitle,
         amount: `₹${parseFloat(e.amount).toLocaleString('en-IN')}`,
+        rawAmount: parseFloat(e.amount),
+        description: e.description || '',
         date: `Paid on ${formattedDate}`,
         category: e.category,
+        month: e.month,
+        year: e.year,
         isRecurring: e.isRecurring === true,
+        isBilled: isPeriodBilled,
+        isEditable: isItemEditable,
       };
     });
 
@@ -265,7 +289,10 @@ const listExpenses = async (req, res) => {
         filterPeriod: targetMonth ? `${monthNamesList[targetMonth - 1]} ${targetYear}` : `${targetYear}`,
         totalExpenses: `₹${totalAmount.toLocaleString('en-IN')}`,
         comparisonText,
-        breakdown
+        breakdown,
+        isBilled: isPeriodBilled,
+        isCurrentMonth: isCurrentPeriod,
+        isEditable: isCurrentPeriod && !isPeriodBilled,
       },
       availableMonths,
       availableYears: uniqueYears.length > 0 ? uniqueYears : [new Date().getFullYear()],
@@ -340,15 +367,64 @@ const updateExpense = async (req, res) => {
     if (!expense || expense.societyId !== req.user.societyId) {
       return res.status(404).json({ success: false, message: 'Expense not found.' });
     }
-    const { category, amount, description, month, year } = req.body;
-    await expense.update({
-      ...(category && { category: category.toUpperCase() }),
-      ...(amount !== undefined && { amount: parseFloat(amount) }),
-      ...(description !== undefined && { description }),
-      ...(month && { month: parseInt(month) }),
-      ...(year && { year: parseInt(year) }),
+
+    const now = new Date();
+    const currentMonth = now.getMonth() + 1;
+    const currentYear = now.getFullYear();
+
+    // STRICT RULE: Expenses are editable for the current month only (unbilled expenses of month)
+    if (expense.month !== currentMonth || expense.year !== currentYear) {
+      return res.status(403).json({
+        success: false,
+        message: `Expense is locked. Only unbilled expenses for the current month (${currentMonth}/${currentYear}) can be edited.`,
+      });
+    }
+
+    // Check if maintenance bills have already been billed for this month
+    const { MaintenanceBill } = require('../models');
+    const billedCount = await MaintenanceBill.count({
+      where: {
+        societyId: expense.societyId,
+        month: expense.month,
+        year: expense.year,
+      },
     });
-    res.json({ success: true, message: 'Expense updated.', data: expense });
+
+    if (billedCount > 0) {
+      return res.status(403).json({
+        success: false,
+        message: `Expenses for ${expense.month}/${expense.year} have already been billed into maintenance bills and cannot be edited.`,
+      });
+    }
+
+    const { category, amount, description } = req.body;
+    if (category) {
+      const cat = category.toUpperCase();
+      if (!VALID_CATEGORIES.includes(cat)) {
+        return res.status(400).json({ success: false, message: `Invalid category. Use: ${VALID_CATEGORIES.join(', ')}` });
+      }
+      expense.category = cat;
+    }
+
+    if (amount !== undefined) {
+      const parsedAmount = parseFloat(amount);
+      if (isNaN(parsedAmount) || parsedAmount <= 0) {
+        return res.status(400).json({ success: false, message: 'Amount must be a positive number.' });
+      }
+      expense.amount = parsedAmount;
+    }
+
+    if (description !== undefined) {
+      expense.description = description ? String(description).trim() : null;
+    }
+
+    await expense.save();
+
+    res.json({
+      success: true,
+      message: 'Expense updated successfully.',
+      data: expense,
+    });
   } catch (err) {
     console.error('UpdateExpense error:', err);
     res.status(500).json({ success: false, message: 'Internal server error.' });
@@ -362,8 +438,36 @@ const deleteExpense = async (req, res) => {
     if (!expense || expense.societyId !== req.user.societyId) {
       return res.status(404).json({ success: false, message: 'Expense not found.' });
     }
+
+    const now = new Date();
+    const currentMonth = now.getMonth() + 1;
+    const currentYear = now.getFullYear();
+
+    if (expense.month !== currentMonth || expense.year !== currentYear) {
+      return res.status(403).json({
+        success: false,
+        message: `Only unbilled expenses for the current month (${currentMonth}/${currentYear}) can be deleted.`,
+      });
+    }
+
+    const { MaintenanceBill } = require('../models');
+    const billedCount = await MaintenanceBill.count({
+      where: {
+        societyId: expense.societyId,
+        month: expense.month,
+        year: expense.year,
+      },
+    });
+
+    if (billedCount > 0) {
+      return res.status(403).json({
+        success: false,
+        message: `Expenses for ${expense.month}/${expense.year} have already been billed into maintenance bills and cannot be deleted.`,
+      });
+    }
+
     await expense.destroy();
-    res.json({ success: true, message: 'Expense deleted.' });
+    res.json({ success: true, message: 'Expense deleted successfully.' });
   } catch (err) {
     console.error('DeleteExpense error:', err);
     res.status(500).json({ success: false, message: 'Internal server error.' });

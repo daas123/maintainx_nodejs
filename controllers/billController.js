@@ -136,6 +136,22 @@ const generateBills = async (req, res) => {
       const fyEnd = (y + 1).toString().slice(-2);
       const billNo = `${100 + i + 1}\\${fyStart}-${fyEnd}`;
 
+      // Check if flat is maintenance exempt or has custom maintenance fee
+      let flatBase = baseAmount;
+      let flatStatus = 'PENDING';
+      let flatBreakdown = billBreakdown;
+
+      if (flat.isMaintenanceExempt) {
+        flatBase = 0;
+        flatStatus = 'PAID';
+        flatBreakdown = [{ head: 'Exempted Maintenance', amount: 0, description: flat.maintenanceNotes || 'Unit Maintenance Exemption' }];
+      } else if (flat.maintenanceAmount !== null && flat.maintenanceAmount !== undefined) {
+        flatBase = parseFloat(flat.maintenanceAmount);
+        flatBreakdown = generateStatutoryBreakdown(flatBase);
+      }
+
+      const flatTotal = parseFloat((flatBase + lateFee).toFixed(2));
+
       await MaintenanceBill.create({
         societyId,
         flatId: flat.id,
@@ -144,15 +160,15 @@ const generateBills = async (req, res) => {
         billNo,
         billDate,
         dueDate,
-        baseAmount,
-        breakdown: billBreakdown,
+        baseAmount: flatBase,
+        breakdown: flatBreakdown,
         lateFee,
         fineAmount: 0,
         fineReason: null,
         deductionAmount: 0,
         deductionReason: null,
-        totalAmount,
-        status: 'PENDING',
+        totalAmount: flatTotal,
+        status: flatStatus,
       });
       created++;
     }

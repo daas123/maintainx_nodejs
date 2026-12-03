@@ -6,8 +6,13 @@ const Flat = sequelize.define('Flat', {
   societyId: { type: DataTypes.INTEGER, allowNull: false },
   wing: { type: DataTypes.STRING, allowNull: true, defaultValue: 'Main' },
   flatNumber: { type: DataTypes.STRING, allowNull: false },
-  type: { type: DataTypes.ENUM('FLAT', 'SHOP', 'OTHER'), defaultValue: 'FLAT' },
+  type: { type: DataTypes.STRING, defaultValue: 'FLAT' }, // FLAT, SHOP, OFFICE, PENTHOUSE, OTHER
   floor: { type: DataTypes.INTEGER, allowNull: true },
+  floorName: { type: DataTypes.STRING, allowNull: true }, // e.g. "Ground Floor", "Lower Ground", "Mezzanine", "Floor 1", "Terrace"
+  maintenanceAmount: { type: DataTypes.DECIMAL(12, 2), allowNull: true }, // Custom monthly maintenance fee for this specific unit
+  isMaintenanceExempt: { type: DataTypes.BOOLEAN, defaultValue: false, allowNull: false }, // If true, maintenance = ₹0
+  maintenanceNotes: { type: DataTypes.STRING, allowNull: true }, // e.g. "Builder unit exempt", "Ground floor commercial rate"
+  areaSqFt: { type: DataTypes.INTEGER, allowNull: true },
   isActive: { type: DataTypes.BOOLEAN, defaultValue: true, allowNull: false },
   ownerName: { type: DataTypes.STRING, allowNull: true },
   ownerPhone: { type: DataTypes.STRING, allowNull: true },
@@ -16,6 +21,8 @@ const Flat = sequelize.define('Flat', {
   isAppRegistered: { type: DataTypes.BOOLEAN, defaultValue: false, allowNull: false },
   registrationSource: { type: DataTypes.ENUM('APP_SELF', 'ADMIN_MANUAL', 'OFFLINE'), defaultValue: 'OFFLINE', allowNull: false },
   maxAccounts: { type: DataTypes.INTEGER, defaultValue: 5, allowNull: false },
+  committeeRole: { type: DataTypes.STRING, defaultValue: 'SOCIETY_MEMBER', allowNull: false }, // SOCIETY_MEMBER, CHAIRMAN, SECRETARY, TREASURER, COMMITTEE_MEMBER
+  isBuildingAdmin: { type: DataTypes.BOOLEAN, defaultValue: false, allowNull: false },
 }, {
   tableName: 'flats',
   underscored: true,

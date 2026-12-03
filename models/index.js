@@ -19,6 +19,8 @@ const Rule            = require('./Rule');
 const Faq             = require('./Faq');
 const Poll            = require('./Poll');
 const Vote            = require('./Vote');
+const SuperAdminUser  = require('./SuperAdminUser');
+const SuperAdminAuditLog = require('./SuperAdminAuditLog');
 
 // ─── Associations ─────────────────────────────────────────────────────────────
 
@@ -106,6 +108,14 @@ Vote.belongsTo(Poll, { foreignKey: 'pollId', as: 'poll' });
 User.hasMany(Vote, { foreignKey: 'userId', as: 'votes', onDelete: 'CASCADE' });
 Vote.belongsTo(User, { foreignKey: 'userId', as: 'user' });
 
+// SuperAdminUser ↔ SuperAdminAuditLog
+SuperAdminUser.hasMany(SuperAdminAuditLog, { foreignKey: 'adminId', as: 'auditLogs' });
+SuperAdminAuditLog.belongsTo(SuperAdminUser, { foreignKey: 'adminId', as: 'admin' });
+
+// Society ↔ SuperAdminAuditLog
+Society.hasMany(SuperAdminAuditLog, { foreignKey: 'targetSocietyId', as: 'superAdminAuditLogs' });
+SuperAdminAuditLog.belongsTo(Society, { foreignKey: 'targetSocietyId', as: 'society' });
+
 // ─── Exports ──────────────────────────────────────────────────────────────────
 module.exports = {
   sequelize,
@@ -122,4 +132,6 @@ module.exports = {
   Faq,
   Poll,
   Vote,
+  SuperAdminUser,
+  SuperAdminAuditLog,
 };

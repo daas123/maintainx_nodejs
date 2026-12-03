@@ -37,177 +37,15 @@ app.use('/api/rules',     require('./routes/rules'));
 app.use('/api/help',      require('./routes/help'));
 app.use('/api/dashboard', require('./routes/dashboard'));
 app.use('/api/polls',     require('./routes/polls'));
+app.use('/api/super-admin', require('./routes/superAdmin'));
 
 // ─── Seeder Route (Demo Data) ───────────────────────────────────────────────
+const { seedDemoDatabase } = require('./seeder');
+
 app.get('/api/seed', async (req, res) => {
   try {
-    const bcrypt = require('bcryptjs');
-    const { User, Society, Flat, UserFlat, MaintenanceBill, Expense, Payment, Notice, Rule, Poll } = require('./models');
-
-    // 1. Clear existing data to avoid duplicate key errors
-    await UserFlat.destroy({ where: {}, force: true });
-    await Payment.destroy({ where: {}, force: true });
-    await MaintenanceBill.destroy({ where: {}, force: true });
-    await Expense.destroy({ where: {}, force: true });
-    await Notice.destroy({ where: {}, force: true });
-    await Rule.destroy({ where: {}, force: true });
-    await Poll.destroy({ where: {}, force: true });
-    await Flat.destroy({ where: {}, force: true });
-    await User.destroy({ where: {}, force: true });
-    await Society.destroy({ where: {}, force: true });
-
-    // 2. Create Society
-    const society = await Society.create({
-      name: 'Sunrise Greens',
-      address: 'Plot 45, Sector 12, Dwarka',
-      city: 'New Delhi',
-      pincode: '110075',
-      adminCode: 'SRG12345',
-      buildingCode: '575344',
-    });
-
-    const hashedPassword = await bcrypt.hash('password123', 12);
-
-    // 3. Create Admin User
-    const admin = await User.create({
-      name: 'Ravi Kumar',
-      email: 'ravi@example.com',
-      phone: '9876543210',
-      password: hashedPassword,
-      role: 'ADMIN',
-      societyId: society.id,
-    });
-
-    // 4. Create Flats
-    const flatA101 = await Flat.create({
-      societyId: society.id,
-      flatNumber: '101',
-      wing: 'A',
-      ownerName: 'Saad Vadanagara',
-    });
-
-    const flatA102 = await Flat.create({
-      societyId: society.id,
-      flatNumber: '102',
-      wing: 'A',
-      ownerName: 'Amit Sharma',
-    });
-
-    // 5. Create Resident Users
-    const resident1 = await User.create({
-      name: 'Saad Vadanagara',
-      email: 'saad@example.com',
-      phone: '8888888888',
-      password: hashedPassword,
-      role: 'OWNER',
-      societyId: society.id,
-      flatId: flatA101.id,
-    });
-
-    const resident2 = await User.create({
-      name: 'Amit Sharma',
-      email: 'amit@example.com',
-      phone: '7777777777',
-      password: hashedPassword,
-      role: 'OWNER',
-      societyId: society.id,
-      flatId: flatA102.id,
-    });
-
-    // 6. Create UserFlat entries (associations)
-    // Saad is approved
-    await UserFlat.create({
-      userId: resident1.id,
-      flatId: flatA101.id,
-      societyId: society.id,
-      role: 'OWNER',
-      approvalStatus: 'APPROVED',
-    });
-
-    // Amit is pending approval
-    await UserFlat.create({
-      userId: resident2.id,
-      flatId: flatA102.id,
-      societyId: society.id,
-      role: 'OWNER',
-      approvalStatus: 'PENDING',
-    });
-
-    // 7. Create Maintenance Bills for Saad
-    const bill1 = await MaintenanceBill.create({
-      flatId: flatA101.id,
-      societyId: society.id,
-      month: 10,
-      year: 2026,
-      baseAmount: 4200.00,
-      totalAmount: 4200.00,
-      dueDate: new Date('2026-10-15'),
-      status: 'PAID',
-    });
-
-    const bill2 = await MaintenanceBill.create({
-      flatId: flatA101.id,
-      societyId: society.id,
-      month: 11,
-      year: 2026,
-      baseAmount: 4500.00,
-      totalAmount: 4500.00,
-      dueDate: new Date('2026-11-15'),
-      status: 'PENDING',
-    });
-
-    // 8. Create Payment for paid bill
-    await Payment.create({
-      billId: bill1.id,
-      userId: resident1.id,
-      societyId: society.id,
-      amount: 4200.00,
-      method: 'UPI',
-      status: 'SUCCESS',
-      transactionId: 'TXN-' + Math.floor(100000 + Math.random() * 900000),
-      paidAt: new Date('2026-10-05'),
-    });
-
-    // 9. Create society expenses
-    await Expense.create({
-      societyId: society.id,
-      createdById: admin.id,
-      category: 'ELECTRICITY',
-      amount: 45000.00,
-      description: 'Common areas & lift backup power bill',
-      month: 10,
-      year: 2026,
-    });
-
-    await Expense.create({
-      societyId: society.id,
-      createdById: admin.id,
-      category: 'WATER',
-      amount: 22000.00,
-      description: 'Municipal water supply charges',
-      month: 10,
-      year: 2026,
-    });
-
-    await Expense.create({
-      societyId: society.id,
-      createdById: admin.id,
-      category: 'CLEANING',
-      amount: 35000.00,
-      description: 'Monthly housekeeping & sanitation contract',
-      month: 10,
-      year: 2026,
-    });
-
-    res.json({
-      success: true,
-      message: 'Demo database seeded successfully!',
-      credentials: {
-        admin: { email: 'ravi@example.com', phone: '9876543210', password: 'password123' },
-        resident_approved: { email: 'saad@example.com', phone: '8888888888', password: 'password123' },
-        resident_pending: { email: 'amit@example.com', phone: '7777777777', password: 'password123' }
-      }
-    });
+    const result = await seedDemoDatabase(true);
+    res.json(result);
   } catch (err) {
     console.error('Seeding error:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -254,6 +92,13 @@ const start = async () => {
     // Auto-migrate existing users to have UserFlat entries
     const { User, UserFlat, Society, Poll } = require('./models');
     const { Op } = require('sequelize');
+
+    // Auto-seed demo accounts if admin user is missing (e.g. after DB reset)
+    const adminCheck = await User.findOne({ where: { phone: '9876543210' } });
+    if (!adminCheck) {
+      console.log('ℹ️ Demo accounts not detected in DB. Auto-seeding demo database...');
+      await seedDemoDatabase(false);
+    }
 
     // Ensure all existing societies have a unique buildingCode
     const existingSocieties = await Society.findAll();
@@ -316,6 +161,10 @@ const start = async () => {
       }
     }
     console.log('✅ Active polls auto-seeded for all societies.');
+
+    // Auto-seed Super Admin users
+    const { seedInitialSuperAdmin } = require('./controllers/superAdminController');
+    await seedInitialSuperAdmin();
 
     app.listen(PORT, () => {
       console.log(`\n🚀 MaintainX API running at http://localhost:${PORT}`);
