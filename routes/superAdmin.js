@@ -25,7 +25,7 @@ router.get(
 
 router.post(
   '/societies/onboard',
-  requirePermission('MANAGE_BUILDINGS'),
+  requireSuperAdminRole,
   superAdminController.onboardSociety
 );
 
@@ -37,8 +37,20 @@ router.get(
 
 router.put(
   '/societies/:id',
-  requirePermission('MANAGE_BUILDINGS'),
+  requireSuperAdminRole,
   superAdminController.updateSociety
+);
+
+router.post(
+  '/societies/:id/structure',
+  requireSuperAdminRole,
+  superAdminController.updateBuildingStructure
+);
+
+router.delete(
+  '/societies/:id/wings/:wingName',
+  requireSuperAdminRole,
+  superAdminController.deleteWing
 );
 
 // ─── Flats & Omni-Control Resident Discrepancies ──────────────────────────────
@@ -50,7 +62,7 @@ router.get(
 
 router.post(
   '/societies/:id/flats',
-  requirePermission('MANAGE_FLATS'),
+  requireSuperAdminRole,
   superAdminController.createFlat
 );
 
@@ -58,6 +70,12 @@ router.put(
   '/flats/:flatId',
   requirePermission('MANAGE_FLATS'),
   superAdminController.updateFlat
+);
+
+router.delete(
+  '/flats/:flatId',
+  requireSuperAdminRole,
+  superAdminController.deleteFlat
 );
 
 router.post(

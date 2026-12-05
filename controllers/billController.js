@@ -76,8 +76,57 @@ const ensureBreakdownWithFine = (breakdown, baseAmount, fineAmount, fineReason) 
   return list;
 };
 
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+const getCalendarMonthYear = (dateInput = new Date()) => {
+  const d = new Date(dateInput);
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: 'numeric',
+    }).formatToParts(d);
+    const month = parseInt(parts.find((p) => p.type === 'month')?.value || (d.getMonth() + 1), 10);
+    const year = parseInt(parts.find((p) => p.type === 'year')?.value || d.getFullYear(), 10);
+    return { month, year };
+  } catch (_) {
+    return { month: d.getMonth() + 1, year: d.getFullYear() };
+  }
+};
+
+const resolveBillingWindow = async ({ societyId, userId }) => {
+  const [society, adminUser] = await Promise.all([
+    Society.findByPk(societyId, { attributes: ['id', 'createdAt', 'defaultMaintenanceAmount'] }),
+    userId ? User.findByPk(userId, { attributes: ['id', 'createdAt', 'role'] }) : Promise.resolve(null),
+  ]);
+
+  let regDate = adminUser?.createdAt || society?.createdAt || new Date();
+  if (society?.createdAt && new Date(society.createdAt) > new Date(regDate)) {
+    regDate = society.createdAt;
+  }
+
+  const reg = getCalendarMonthYear(regDate);
+  const current = getCalendarMonthYear(new Date());
+
+  const minIndex = reg.year * 12 + reg.month;
+  const curIndex = current.year * 12 + current.month;
+  const min = minIndex > curIndex ? current : reg;
+
+  return {
+    minMonth: min.month,
+    minYear: min.year,
+    currentMonth: current.month,
+    currentYear: current.year,
+    defaultMaintenanceAmount: parseFloat(society?.defaultMaintenanceAmount) || 2500,
+  };
+};
+
 const generateBillsForSociety = async ({
   societyId,
+  userId,
   month,
   year,
   dueDayOfMonth = 25,
@@ -95,6 +144,34 @@ const generateBillsForSociety = async ({
   if (m < 1 || m > 12) {
     const err = new Error('month must be 1–12.');
     err.statusCode = 400;
+    throw err;
+  }
+
+  const window = await resolveBillingWindow({ societyId, userId });
+  const targetIndex = y * 12 + m;
+  const minIndex = window.minYear * 12 + window.minMonth;
+  const curIndex = window.currentYear * 12 + window.currentMonth;
+
+  if (targetIndex < minIndex) {
+    const err = new Error(
+      `Bills can only be generated from ${MONTH_NAMES[window.minMonth - 1]} ${window.minYear} (registration month) onwards.`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (targetIndex > curIndex) {
+    const err = new Error(`Cannot generate bills for future month ${MONTH_NAMES[m - 1]} ${y}.`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const existingCount = await MaintenanceBill.count({ where: { societyId, month: m, year: y } });
+  if (existingCount > 0) {
+    const err = new Error(
+      `Bills for ${MONTH_NAMES[m - 1]} ${y} have already been generated. You cannot generate them again.`
+    );
+    err.statusCode = 409;
     throw err;
   }
 
@@ -201,6 +278,7 @@ const generateBills = async (req, res) => {
 
     const data = await generateBillsForSociety({
       societyId,
+      userId: req.user.userId,
       month,
       year,
       dueDayOfMonth,
@@ -273,7 +351,44 @@ const listBills = async (req, res) => {
       collectedAmount: data.filter((b) => b.status === 'PAID').reduce((s, b) => s + parseFloat(b.totalAmount), 0),
     };
 
-    res.json({ success: true, summary, data });
+    const window = await resolveBillingWindow({
+      societyId: req.user.societyId,
+      userId: req.user.userId,
+    });
+
+    const hasQueryFilters = Boolean(month || year || status || flatId);
+    const monthRows = hasQueryFilters
+      ? await MaintenanceBill.findAll({
+          where: { societyId: req.user.societyId },
+          attributes: ['month', 'year'],
+          raw: true,
+        })
+      : bills;
+
+    const generatedMonthKeys = new Set();
+    const generatedMonths = [];
+    for (const row of monthRows) {
+      const m = parseInt(row.month, 10);
+      const y = parseInt(row.year, 10);
+      if (!m || !y) continue;
+      const key = `${y}-${m}`;
+      if (!generatedMonthKeys.has(key)) {
+        generatedMonthKeys.add(key);
+        generatedMonths.push({ month: m, year: y });
+      }
+    }
+    generatedMonths.sort((a, b) => (b.year * 12 + b.month) - (a.year * 12 + a.month));
+
+    const billingMeta = {
+      registrationMonth: window.minMonth,
+      registrationYear: window.minYear,
+      currentMonth: window.currentMonth,
+      currentYear: window.currentYear,
+      defaultMaintenanceAmount: window.defaultMaintenanceAmount,
+      generatedMonths,
+    };
+
+    res.json({ success: true, summary, billingMeta, data });
   } catch (err) {
     console.error('ListBills error:', err);
     res.status(500).json({ success: false, message: 'Internal server error.' });

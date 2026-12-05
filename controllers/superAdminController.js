@@ -967,10 +967,19 @@ const updateFlat = async (req, res) => {
     const isSuperAdmin = req.superAdmin?.role === 'SUPER_ADMIN';
     const isChangingRole = committeeRole !== undefined && committeeRole !== flat.committeeRole;
     const isChangingAdmin = isBuildingAdmin !== undefined && Boolean(isBuildingAdmin) !== Boolean(flat.isBuildingAdmin);
-    if (!isSuperAdmin && (isChangingRole || isChangingAdmin)) {
+    const isChangingStructure =
+      (wing !== undefined && String(wing).trim() !== String(flat.wing || 'Main').trim()) ||
+      (flatNumber !== undefined && String(flatNumber).trim() !== String(flat.flatNumber).trim()) ||
+      (type !== undefined && type !== flat.type) ||
+      (floor !== undefined && Number(floor) !== Number(flat.floor)) ||
+      (floorName !== undefined && String(floorName || '') !== String(flat.floorName || '')) ||
+      (isActive !== undefined && Boolean(isActive) !== Boolean(flat.isActive));
+
+    if (!isSuperAdmin && (isChangingRole || isChangingAdmin || isChangingStructure)) {
       return res.status(403).json({
         success: false,
-        message: 'Access denied: Only Super Admin can assign, update, or remove committee roles or building admin access.',
+        message:
+          'Access denied: Only Super Admin can update building flat structure, wing/unit identity, committee roles, or building admin access.',
       });
     }
 
@@ -1049,6 +1058,267 @@ const updateFlat = async (req, res) => {
 
     res.json({ success: true, message: 'Flat updated successfully.', flat });
   } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Shared helper: Safely removes one or more flats and their dependent records inside a transaction.
+ */
+const destroyFlatsWithRelations = async (flatIds, transaction) => {
+  if (!flatIds.length) return;
+
+  // 1. Delete Payments tied to Bills of these flats, then delete Bills
+  const bills = await MaintenanceBill.findAll({
+    where: { flatId: { [Op.in]: flatIds } },
+    attributes: ['id'],
+    transaction,
+  });
+  const billIds = bills.map((b) => b.id);
+  if (billIds.length > 0) {
+    await Payment.destroy({ where: { billId: { [Op.in]: billIds } }, transaction });
+    await MaintenanceBill.destroy({ where: { id: { [Op.in]: billIds } }, transaction });
+  }
+
+  // 2. Delete UserFlat links for these flats
+  await UserFlat.destroy({ where: { flatId: { [Op.in]: flatIds } }, transaction });
+
+  // 3. Reassign or clear User.flatId for users pointing to deleted flats
+  const affectedUsers = await User.findAll({
+    where: { flatId: { [Op.in]: flatIds } },
+    attributes: ['id'],
+    transaction,
+  });
+  for (const u of affectedUsers) {
+    const fallbackMapping = await UserFlat.findOne({
+      where: { userId: u.id, status: 'APPROVED' },
+      attributes: ['flatId', 'societyId'],
+      transaction,
+    });
+    await User.update(
+      {
+        flatId: fallbackMapping ? fallbackMapping.flatId : null,
+        ...(fallbackMapping ? { societyId: fallbackMapping.societyId } : {}),
+      },
+      { where: { id: u.id }, validate: false, transaction }
+    );
+  }
+
+  // 4. Destroy the flats themselves
+  await Flat.destroy({ where: { id: { [Op.in]: flatIds } }, transaction });
+};
+
+/**
+ * Deletes a single flat (Super Admin ONLY).
+ */
+const deleteFlat = async (req, res) => {
+  try {
+    const { flatId } = req.params;
+    const flat = await Flat.findByPk(flatId);
+    if (!flat) {
+      return res.status(404).json({ success: false, message: 'Flat not found.' });
+    }
+
+    const beforeState = { ...flat.toJSON() };
+    await sequelize.transaction(async (t) => {
+      await destroyFlatsWithRelations([flat.id], t);
+    });
+
+    await recordAuditLog({
+      req,
+      action: 'DELETE_FLAT',
+      targetSocietyId: beforeState.societyId,
+      targetEntity: 'Flat',
+      targetId: beforeState.id,
+      reason: req.body?.reason || `Deleted flat ${beforeState.wing}-${beforeState.flatNumber}`,
+      diff: { deleted: beforeState },
+    });
+
+    res.json({
+      success: true,
+      message: `Flat ${beforeState.wing}-${beforeState.flatNumber} deleted successfully.`,
+    });
+  } catch (error) {
+    console.error('deleteFlat error:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Deletes an entire Wing and all flats inside it (Super Admin ONLY).
+ */
+const deleteWing = async (req, res) => {
+  try {
+    const societyId = parseInt(req.params.id, 10);
+    const wingName = decodeURIComponent(req.params.wingName || '').trim();
+    if (!wingName) {
+      return res.status(400).json({ success: false, message: 'Wing name is required.' });
+    }
+
+    const flatsInWing = await Flat.findAll({
+      where: { societyId, wing: wingName },
+      attributes: ['id', 'flatNumber', 'wing'],
+    });
+    if (flatsInWing.length === 0) {
+      return res.status(404).json({ success: false, message: `No units found in Wing "${wingName}".` });
+    }
+
+    const flatIds = flatsInWing.map((f) => f.id);
+    await sequelize.transaction(async (t) => {
+      await destroyFlatsWithRelations(flatIds, t);
+    });
+
+    await recordAuditLog({
+      req,
+      action: 'DELETE_WING',
+      targetSocietyId: societyId,
+      targetEntity: 'Wing',
+      targetId: wingName,
+      reason: req.body?.reason || `Deleted Wing "${wingName}" (${flatIds.length} units removed)`,
+      diff: { wing: wingName, unitsRemoved: flatIds.length },
+    });
+
+    res.json({
+      success: true,
+      message: `Wing "${wingName}" and its ${flatIds.length} unit(s) deleted successfully.`,
+      deletedCount: flatIds.length,
+    });
+  } catch (error) {
+    console.error('deleteWing error:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Updates building flat structure: Add Wing (bulk units), Add Floor, or Rename Wing (Super Admin ONLY).
+ */
+const updateBuildingStructure = async (req, res) => {
+  try {
+    const societyId = parseInt(req.params.id, 10);
+    const { action } = req.body;
+
+    const society = await Society.findByPk(societyId);
+    if (!society) {
+      return res.status(404).json({ success: false, message: 'Society not found.' });
+    }
+
+    if (action === 'RENAME_WING') {
+      const oldWing = String(req.body.oldWing || '').trim();
+      const newWing = String(req.body.newWing || '').trim();
+      if (!oldWing || !newWing) {
+        return res.status(400).json({ success: false, message: 'oldWing and newWing are required.' });
+      }
+      if (oldWing === newWing) {
+        return res.status(400).json({ success: false, message: 'New wing name must be different.' });
+      }
+
+      const conflict = await Flat.findOne({ where: { societyId, wing: newWing } });
+      if (conflict) {
+        return res.status(409).json({
+          success: false,
+          message: `Wing "${newWing}" already exists in this building. Choose a unique wing name.`,
+        });
+      }
+
+      const [updatedCount] = await Flat.update(
+        { wing: newWing },
+        { where: { societyId, wing: oldWing } }
+      );
+      if (updatedCount === 0) {
+        return res.status(404).json({ success: false, message: `Wing "${oldWing}" not found.` });
+      }
+
+      await recordAuditLog({
+        req,
+        action: 'RENAME_WING',
+        targetSocietyId: societyId,
+        targetEntity: 'Wing',
+        targetId: newWing,
+        reason: `Renamed Wing "${oldWing}" to "${newWing}" (${updatedCount} units updated)`,
+      });
+
+      return res.json({
+        success: true,
+        message: `Wing "${oldWing}" renamed to "${newWing}" (${updatedCount} units).`,
+      });
+    }
+
+    if (action === 'ADD_WING' || action === 'ADD_FLOOR') {
+      const wingName = String(req.body.wing || req.body.wingName || '').trim() || 'Main';
+      const floorsCount = action === 'ADD_FLOOR' ? 1 : Math.max(1, parseInt(req.body.floorsCount || 1, 10));
+      const startFloor = action === 'ADD_FLOOR' ? parseInt(req.body.floor || 1, 10) : 1;
+      const flatsPerFloor = Math.max(1, parseInt(req.body.flatsPerFloor || 4, 10));
+      const flatType = req.body.flatType || 'FLAT';
+      const numberingFormat = req.body.numberingFormat || 'FLOOR_BASED';
+      const floorNameOverride = req.body.floorName ? String(req.body.floorName).trim() : null;
+      const defaultMaintenanceAmount =
+        req.body.maintenanceAmount !== undefined && req.body.maintenanceAmount !== ''
+          ? parseFloat(req.body.maintenanceAmount)
+          : society.defaultMaintenanceAmount || null;
+
+      const existingInWing = await Flat.findAll({
+        where: { societyId, wing: wingName },
+        attributes: ['flatNumber'],
+      });
+      const existingNumbers = new Set(existingInWing.map((f) => String(f.flatNumber).trim()));
+
+      const toCreate = [];
+      let seq = existingInWing.length + 1;
+
+      for (let idx = 0; idx < floorsCount; idx++) {
+        const floorNum = startFloor + idx;
+        for (let u = 1; u <= flatsPerFloor; u++) {
+          const flatNum =
+            numberingFormat === 'SEQUENTIAL'
+              ? String(seq++)
+              : `${floorNum}${String(u).padStart(2, '0')}`;
+          if (existingNumbers.has(flatNum)) continue;
+          existingNumbers.add(flatNum);
+          toCreate.push({
+            societyId,
+            wing: wingName,
+            flatNumber: flatNum,
+            floor: floorNum,
+            floorName: floorNameOverride || `Floor ${floorNum}`,
+            type: flatType,
+            maxAccounts: 5,
+            maintenanceAmount: defaultMaintenanceAmount,
+            isActive: true,
+          });
+        }
+      }
+
+      if (toCreate.length === 0) {
+        return res.status(409).json({
+          success: false,
+          message: `All generated unit numbers already exist in Wing "${wingName}".`,
+        });
+      }
+
+      await Flat.bulkCreate(toCreate);
+
+      await recordAuditLog({
+        req,
+        action: action === 'ADD_WING' ? 'ADD_WING' : 'ADD_FLOOR',
+        targetSocietyId: societyId,
+        targetEntity: 'Society',
+        targetId: String(societyId),
+        reason: `Added ${toCreate.length} unit(s) to Wing "${wingName}"`,
+      });
+
+      return res.status(201).json({
+        success: true,
+        message: `Added ${toCreate.length} unit(s) to Wing "${wingName}".`,
+        createdCount: toCreate.length,
+      });
+    }
+
+    return res.status(400).json({
+      success: false,
+      message: 'Unsupported structure action. Use ADD_WING, ADD_FLOOR, or RENAME_WING.',
+    });
+  } catch (error) {
+    console.error('updateBuildingStructure error:', error);
     res.status(500).json({ success: false, message: error.message });
   }
 };
@@ -1985,6 +2255,9 @@ module.exports = {
   getSocietyFlats,
   createFlat,
   updateFlat,
+  deleteFlat,
+  deleteWing,
+  updateBuildingStructure,
   toggleFlatBuildingAdmin,
   setFlatCommitteeRole,
   unlinkResidentFromFlat,

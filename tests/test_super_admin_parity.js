@@ -3,14 +3,17 @@ process.env.JWT_SECRET = process.env.JWT_SECRET || 'testsecret1234567890';
 
 const assert = require('assert');
 const {
+  sequelize,
   Flat,
   User,
   UserFlat,
   MaintenanceBill,
+  Payment,
   Expense,
   Income,
   Notice,
   Rule,
+  Society,
   SuperAdminAuditLog,
 } = require('../models');
 const superAdminController = require('../controllers/superAdminController');
@@ -35,15 +38,27 @@ async function runTests() {
   console.log('🧪 Testing Super Admin Full Building-Admin Parity & Role Restrictions...\n');
 
   const origAuditCreate = SuperAdminAuditLog.create;
+  const origTx = sequelize.transaction;
+  const origSocietyFindByPk = Society.findByPk;
   const origFlatFindByPk = Flat.findByPk;
+  const origFlatFindOne = Flat.findOne;
   const origFlatFindAll = Flat.findAll;
   const origFlatUpdate = Flat.update;
+  const origFlatDestroy = Flat.destroy;
+  const origFlatBulkCreate = Flat.bulkCreate;
   const origUserFindOne = User.findOne;
+  const origUserFindAll = User.findAll;
   const origUserUpdate = User.update;
   const origUserFlatFindByPk = UserFlat.findByPk;
+  const origUserFlatFindOne = UserFlat.findOne;
+  const origUserFlatDestroy = UserFlat.destroy;
   const origBillFindOne = MaintenanceBill.findOne;
   const origBillFindByPk = MaintenanceBill.findByPk;
+  const origBillFindAll = MaintenanceBill.findAll;
+  const origBillCount = MaintenanceBill.count;
   const origBillCreate = MaintenanceBill.create;
+  const origBillDestroy = MaintenanceBill.destroy;
+  const origPaymentDestroy = Payment.destroy;
   const origExpenseCreate = Expense.create;
   const origExpenseFindByPk = Expense.findByPk;
   const origIncomeCreate = Income.create;
@@ -115,6 +130,8 @@ async function runTests() {
     console.log('✅ PASS 3: Super Admin approved pending resident join request.');
 
     // Test 4: Super Admin generates monthly bills
+    Society.findByPk = async () => ({ id: 1, createdAt: new Date(2026, 0, 1), defaultMaintenanceAmount: 2500 });
+    MaintenanceBill.count = async () => 0;
     Flat.findAll = async () => [
       { id: 'flat-1', isMaintenanceExempt: false, maintenanceAmount: 2500 },
       { id: 'flat-2', isMaintenanceExempt: true, maintenanceAmount: 0, maintenanceNotes: 'Exempt' },
@@ -131,7 +148,7 @@ async function runTests() {
       },
       res4
     );
-    assert.strictEqual(res4.statusCode, 201);
+    assert.strictEqual(res4.statusCode, 201, `Expected 201, got ${res4.statusCode}: ${JSON.stringify(res4.payload)}`);
     assert.strictEqual(res4.payload.data.created, 2);
     console.log('✅ PASS 4: Super Admin generated monthly bills for society (2 created).');
 
@@ -200,18 +217,115 @@ async function runTests() {
     assert.strictEqual(rRul.statusCode, 201);
 
     console.log('✅ PASS 6: Super Admin created Expense, Income, Notice, and Rule with audit logs.');
+
+    // Test 7: Non-SUPER_ADMIN blocked from updating flat structure (wing/flatNumber/floor)
+    Flat.findByPk = async () => ({
+      id: 'flat-1',
+      societyId: 1,
+      wing: 'A',
+      flatNumber: '101',
+      type: 'FLAT',
+      floor: 1,
+      floorName: 'Floor 1',
+      isActive: true,
+      committeeRole: 'SOCIETY_MEMBER',
+      isBuildingAdmin: false,
+      toJSON() { return { ...this }; },
+      async save() { return this; },
+    });
+    const res7 = createMockRes();
+    await superAdminController.updateFlat(
+      {
+        params: { flatId: 'flat-1' },
+        body: { flatNumber: '999', wing: 'Z' },
+        superAdmin: supportStaff,
+      },
+      res7
+    );
+    assert.strictEqual(res7.statusCode, 403);
+    console.log('✅ PASS 7: updateFlat blocked non-SUPER_ADMIN from altering flat structure.');
+
+    // Test 8: Super Admin deletes flat & deletes wing cleanly inside transaction
+    sequelize.transaction = async (cb) => cb({ id: 'tx-1' });
+    MaintenanceBill.findAll = async () => [{ id: 'bill-x' }];
+    Payment.destroy = async () => 1;
+    MaintenanceBill.destroy = async () => 1;
+    UserFlat.destroy = async () => 1;
+    User.findAll = async () => [{ id: 'u-1' }];
+    UserFlat.findOne = async () => null;
+    Flat.destroy = async () => 1;
+
+    const res8a = createMockRes();
+    await superAdminController.deleteFlat(
+      { params: { flatId: 'flat-1' }, body: { reason: 'Duplicate flat' }, superAdmin: rootAdmin },
+      res8a
+    );
+    assert.strictEqual(res8a.statusCode, 200);
+
+    Flat.findAll = async () => [{ id: 'f1', wing: 'B', flatNumber: '101' }, { id: 'f2', wing: 'B', flatNumber: '102' }];
+    const res8b = createMockRes();
+    await superAdminController.deleteWing(
+      { params: { id: '1', wingName: 'B' }, body: {}, superAdmin: rootAdmin },
+      res8b
+    );
+    assert.strictEqual(res8b.statusCode, 200);
+    assert.strictEqual(res8b.payload.deletedCount, 2);
+    console.log('✅ PASS 8: Super Admin deleted single flat and entire Wing B safely.');
+
+    // Test 9: Super Admin updates building flat structure (ADD_WING, RENAME_WING)
+    Society.findByPk = async () => ({ id: 1, defaultMaintenanceAmount: 2500 });
+    Flat.findAll = async () => [];
+    let bulkCount = 0;
+    Flat.bulkCreate = async (items) => { bulkCount = items.length; return items; };
+    const res9a = createMockRes();
+    await superAdminController.updateBuildingStructure(
+      {
+        params: { id: '1' },
+        body: { action: 'ADD_WING', wing: 'C', floorsCount: 2, flatsPerFloor: 3 },
+        superAdmin: rootAdmin,
+      },
+      res9a
+    );
+    assert.strictEqual(res9a.statusCode, 201);
+    assert.strictEqual(bulkCount, 6);
+
+    Flat.findOne = async () => null;
+    Flat.update = async () => [6];
+    const res9b = createMockRes();
+    await superAdminController.updateBuildingStructure(
+      {
+        params: { id: '1' },
+        body: { action: 'RENAME_WING', oldWing: 'C', newWing: 'D' },
+        superAdmin: rootAdmin,
+      },
+      res9b
+    );
+    assert.strictEqual(res9b.statusCode, 200);
+    console.log('✅ PASS 9: Super Admin updated building flat structure (ADD_WING & RENAME_WING).');
     console.log('\n🎉 ALL SUPER ADMIN FULL PARITY TESTS PASSED!');
   } finally {
     SuperAdminAuditLog.create = origAuditCreate;
+    sequelize.transaction = origTx;
+    Society.findByPk = origSocietyFindByPk;
     Flat.findByPk = origFlatFindByPk;
+    Flat.findOne = origFlatFindOne;
     Flat.findAll = origFlatFindAll;
     Flat.update = origFlatUpdate;
+    Flat.destroy = origFlatDestroy;
+    Flat.bulkCreate = origFlatBulkCreate;
     User.findOne = origUserFindOne;
+    User.findAll = origUserFindAll;
     User.update = origUserUpdate;
     UserFlat.findByPk = origUserFlatFindByPk;
+    UserFlat.findOne = origUserFlatFindOne;
+    UserFlat.destroy = origUserFlatDestroy;
     MaintenanceBill.findOne = origBillFindOne;
     MaintenanceBill.findByPk = origBillFindByPk;
+    MaintenanceBill.findAll = origBillFindAll;
+    MaintenanceBill.count = origBillCount;
     MaintenanceBill.create = origBillCreate;
+    MaintenanceBill.destroy = origBillDestroy;
+    Payment.destroy = origPaymentDestroy;
     Expense.create = origExpenseCreate;
     Expense.findByPk = origExpenseFindByPk;
     Income.create = origIncomeCreate;
