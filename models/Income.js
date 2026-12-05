@@ -4,7 +4,7 @@ const sequelize = require('../config/db');
 const Income = sequelize.define('Income', {
   id: { type: DataTypes.UUID, defaultValue: DataTypes.UUIDV4, primaryKey: true },
   societyId: { type: DataTypes.INTEGER, allowNull: false },
-  createdById: { type: DataTypes.UUID, allowNull: false },
+  createdById: { type: DataTypes.UUID, allowNull: true },
   category: {
     type: DataTypes.ENUM(
       'SHOP_RENT', 'TERRACE_RENT', 'COMMUNITY_HALL', 'PARKING_RENT', 'ADVERTISEMENT', 'OTHER'

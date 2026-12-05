@@ -62,13 +62,13 @@ router.put(
 
 router.post(
   '/flats/:flatId/toggle-admin',
-  requirePermission('MANAGE_BUILDINGS'),
+  requireSuperAdminRole,
   superAdminController.toggleFlatBuildingAdmin
 );
 
 router.put(
   '/flats/:flatId/committee-role',
-  requirePermission('MANAGE_FLATS'),
+  requireSuperAdminRole,
   superAdminController.setFlatCommitteeRole
 );
 
@@ -84,11 +84,36 @@ router.post(
   superAdminController.linkResidentToFlat
 );
 
+// ─── Resident Join Request Approvals ──────────────────────────────────────────
+router.get(
+  '/societies/:id/pending-requests',
+  requirePermission('MANAGE_RESIDENTS'),
+  superAdminController.getSocietyPendingRequests
+);
+
+router.post(
+  '/requests/:userFlatId/approve',
+  requirePermission('MANAGE_RESIDENTS'),
+  superAdminController.approveJoinRequest
+);
+
+router.post(
+  '/requests/:userFlatId/reject',
+  requirePermission('MANAGE_RESIDENTS'),
+  superAdminController.rejectJoinRequest
+);
+
 // ─── Financials & Maintenance Overrides ───────────────────────────────────────
 router.get(
   '/societies/:id/bills',
   requirePermission('VIEW_FINANCIALS'),
   superAdminController.getSocietyBills
+);
+
+router.post(
+  '/societies/:id/bills/generate',
+  requirePermission('OVERRIDE_MAINTENANCE'),
+  superAdminController.generateSocietyBills
 );
 
 // STRICT PERMISSION: OVERRIDE_MAINTENANCE is required to edit bills or resolve bill discrepancies!
@@ -102,6 +127,79 @@ router.get(
   '/societies/:id/expenses',
   requirePermission('VIEW_FINANCIALS'),
   superAdminController.getSocietyExpenses
+);
+
+router.post(
+  '/societies/:id/expenses',
+  requirePermission('MANAGE_EXPENSES'),
+  superAdminController.createSocietyExpense
+);
+
+router.put(
+  '/expenses/:expenseId',
+  requirePermission('MANAGE_EXPENSES'),
+  superAdminController.updateSocietyExpense
+);
+
+router.delete(
+  '/expenses/:expenseId',
+  requirePermission('MANAGE_EXPENSES'),
+  superAdminController.deleteSocietyExpense
+);
+
+router.get(
+  '/societies/:id/incomes',
+  requirePermission('VIEW_FINANCIALS'),
+  superAdminController.getSocietyIncomes
+);
+
+router.post(
+  '/societies/:id/incomes',
+  requirePermission('MANAGE_EXPENSES'),
+  superAdminController.createSocietyIncome
+);
+
+router.delete(
+  '/incomes/:incomeId',
+  requirePermission('MANAGE_EXPENSES'),
+  superAdminController.deleteSocietyIncome
+);
+
+// ─── Society Notices & Guideline Rules ────────────────────────────────────────
+router.get(
+  '/societies/:id/notices',
+  requirePermission('MANAGE_BUILDINGS'),
+  superAdminController.getSocietyNotices
+);
+
+router.post(
+  '/societies/:id/notices',
+  requirePermission('MANAGE_BUILDINGS'),
+  superAdminController.createSocietyNotice
+);
+
+router.delete(
+  '/notices/:noticeId',
+  requirePermission('MANAGE_BUILDINGS'),
+  superAdminController.deleteSocietyNotice
+);
+
+router.get(
+  '/societies/:id/rules',
+  requirePermission('MANAGE_BUILDINGS'),
+  superAdminController.getSocietyRules
+);
+
+router.post(
+  '/societies/:id/rules',
+  requirePermission('MANAGE_BUILDINGS'),
+  superAdminController.createSocietyRule
+);
+
+router.delete(
+  '/rules/:ruleId',
+  requirePermission('MANAGE_BUILDINGS'),
+  superAdminController.deleteSocietyRule
 );
 
 // ─── Staff & Granular RBAC Management ─────────────────────────────────────────

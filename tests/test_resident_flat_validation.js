@@ -1,11 +1,11 @@
 process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgres://user:pass@localhost:5432/maintainx';
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'testsecret1234567890';
-const { User } = require('../models');
+const { User, Flat } = require('../models');
 
 async function testResidentValidation() {
-  console.log('🧪 Testing Resident Account Validation Rules...\n');
+  console.log('🧪 Testing Resident Account & OTP Auth Rules...\n');
 
-  // Test 1: Resident with NO societyId and NO flatId
+  // Test 1: Resident with NO societyId and NO flatId -> allowed for OTP-authenticated users pre-flat onboarding
   try {
     const user1 = User.build({
       name: 'Test Resident 1',
@@ -16,47 +16,13 @@ async function testResidentValidation() {
       flatId: null,
     });
     await user1.validate();
-    console.error('❌ FAIL: User with null societyId and flatId passed validation!');
-    process.exit(1);
+    console.log('✅ PASS: Resident without societyId/flatId allowed for OTP pre-flat onboarding.');
   } catch (err) {
-    console.log('✅ PASS: Resident without societyId/flatId rejected:', err.message);
+    console.error('❌ FAIL: Resident without societyId/flatId was unexpectedly rejected:', err.message);
+    process.exit(1);
   }
 
-  // Test 2: Resident with societyId but NO flatId
-  try {
-    const user2 = User.build({
-      name: 'Test Resident 2',
-      email: 'res2@test.com',
-      password: 'hash',
-      role: 'OWNER',
-      societyId: 1,
-      flatId: null,
-    });
-    await user2.validate();
-    console.error('❌ FAIL: User with null flatId passed validation!');
-    process.exit(1);
-  } catch (err) {
-    console.log('✅ PASS: Resident without flatId rejected:', err.message);
-  }
-
-  // Test 3: Resident with flatId but NO societyId
-  try {
-    const user3 = User.build({
-      name: 'Test Resident 3',
-      email: 'res3@test.com',
-      password: 'hash',
-      role: 'OWNER',
-      societyId: null,
-      flatId: '00000000-0000-0000-0000-000000000001',
-    });
-    await user3.validate();
-    console.error('❌ FAIL: User with null societyId passed validation!');
-    process.exit(1);
-  } catch (err) {
-    console.log('✅ PASS: Resident without societyId rejected:', err.message);
-  }
-
-  // Test 4: Resident with BOTH societyId and flatId -> MUST PASS
+  // Test 2: Resident with BOTH societyId and flatId -> MUST PASS
   try {
     const user4 = User.build({
       name: 'Valid Resident',
@@ -73,7 +39,7 @@ async function testResidentValidation() {
     process.exit(1);
   }
 
-  // Test 5: Admin role without flatId -> MUST PASS (Admins manage building without flat requirement)
+  // Test 3: Admin role without flatId -> MUST PASS (Admins manage building without flat requirement)
   try {
     const adminUser = User.build({
       name: 'Admin User',
@@ -90,13 +56,13 @@ async function testResidentValidation() {
     process.exit(1);
   }
 
-  // ─── Test 6 & 7: Controller Level Tests ────────────────────────────────────
+  // ─── Controller Level Tests ────────────────────────────────────────────────
   const { register, otpLogin } = require('../controllers/authController');
 
   console.log('\n🧪 Testing Auth Controller Endpoint Guards...');
 
-  // Test 6: register endpoint without societyId
-  let mockResStatus = 0;
+  // Test 4: register endpoint without societyId
+  let mockResStatus = 200;
   let mockResJson = {};
   const mockRes = {
     status(code) {
@@ -106,6 +72,10 @@ async function testResidentValidation() {
           mockResJson = data;
         }
       };
+    },
+    json(data) {
+      mockResStatus = 200;
+      mockResJson = data;
     }
   };
 
@@ -127,7 +97,9 @@ async function testResidentValidation() {
     process.exit(1);
   }
 
-  // Test 7: register endpoint without flatNumber
+  // Test 5: register endpoint without flatNumber
+  mockResStatus = 200;
+  mockResJson = {};
   await register({
     body: {
       name: 'Ghost Resident',
@@ -146,29 +118,59 @@ async function testResidentValidation() {
     process.exit(1);
   }
 
-  // Test 8: otpLogin endpoint without flatNumber for unregistered phone
-  // Mock User.findOne to return null (unregistered)
-  const origFindOne = User.findOne;
-  User.findOne = async () => null;
+  // Test 6: otpLogin with OTP != '0000' MUST FAIL (401) for any number
+  mockResStatus = 200;
+  mockResJson = {};
+  await otpLogin({
+    body: {
+      phone: '9999900000',
+      otp: '1234'
+    }
+  }, mockRes);
 
+  if (mockResStatus === 401 && mockResJson.success === false) {
+    console.log('✅ PASS: otpLogin rejected non-0000 OTP:', mockResJson.message);
+  } else {
+    console.error('❌ FAIL: otpLogin did not reject invalid OTP!', mockResStatus, mockResJson);
+    process.exit(1);
+  }
+
+  // Test 7: otpLogin with OTP === '0000' MUST AUTHENTICATE any unregistered phone number
+  const origUserFindOne = User.findOne;
+  const origUserCreate = User.create;
+  const origFlatFindAll = Flat.findAll;
+
+  User.findOne = async () => null;
+  Flat.findAll = async () => [];
+  User.create = async (payload) => ({
+    id: 'mock-user-uuid',
+    ...payload,
+    toJSON() {
+      return { id: this.id, ...payload };
+    }
+  });
+
+  mockResStatus = 200;
+  mockResJson = {};
   await otpLogin({
     body: {
       phone: '9999900000',
       otp: '0000'
-      // flatNumber and building omitted!
     }
   }, mockRes);
 
-  User.findOne = origFindOne; // Restore
+  User.findOne = origUserFindOne;
+  User.create = origUserCreate;
+  Flat.findAll = origFlatFindAll;
 
-  if (mockResStatus === 400 && mockResJson.isUnregistered === true && mockResJson.success === false) {
-    console.log('✅ PASS: otpLogin endpoint strictly refused creating orphan resident account:', mockResJson.message);
+  if (mockResStatus === 200 && mockResJson.success === true && mockResJson.data?.token && mockResJson.data?.user?.phone === '9999900000') {
+    console.log('✅ PASS: otpLogin authenticated arbitrary phone number with OTP 0000.');
   } else {
-    console.error('❌ FAIL: otpLogin endpoint did not properly reject unregistered phone without flat/building!', mockResStatus, mockResJson);
+    console.error('❌ FAIL: otpLogin did not authenticate arbitrary phone number with OTP 0000!', mockResStatus, mockResJson);
     process.exit(1);
   }
 
-  console.log('\n🎉 ALL RESIDENT ACCOUNT VALIDATION TESTS PASSED PERFECTLY!');
+  console.log('\n🎉 ALL AUTH & VALIDATION TESTS PASSED PERFECTLY!');
   process.exit(0);
 }
 

@@ -248,7 +248,7 @@ const login = async (req, res) => {
       },
       include: [
         { model: Society, as: 'society', attributes: ['id', 'name', 'city'] },
-        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'committeeRole', 'isBuildingAdmin'] },
       ],
     });
 
@@ -341,7 +341,7 @@ const getMe = async (req, res) => {
       attributes: { exclude: ['password'] },
       include: [
         { model: Society, as: 'society', attributes: ['id', 'name', 'city', 'address'] },
-        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'committeeRole', 'isBuildingAdmin'] },
       ],
     });
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
@@ -393,7 +393,7 @@ const getMyFlats = async (req, res) => {
         {
           model: Flat,
           as: 'flat',
-          attributes: ['id', 'flatNumber', 'wing', 'floor', 'type', 'isActive'],
+          attributes: ['id', 'flatNumber', 'wing', 'floor', 'type', 'isActive', 'committeeRole', 'isBuildingAdmin'],
         },
         {
           model: Society,
@@ -494,6 +494,8 @@ const getMyFlats = async (req, res) => {
         arrearsMonth,
         outstandingDetails,
         role: m.role,
+        committeeRole: m.flat?.committeeRole || 'SOCIETY_MEMBER',
+        isBuildingAdmin: Boolean(m.flat?.isBuildingAdmin),
         isActive: isCurrentlyActive,
       });
     }
@@ -520,7 +522,7 @@ const switchFlat = async (req, res) => {
       where: { userId, flatId },
       include: [
         { model: Society, as: 'society', attributes: ['id', 'name', 'city'] },
-        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'committeeRole', 'isBuildingAdmin'] },
       ]
     });
 
@@ -528,9 +530,18 @@ const switchFlat = async (req, res) => {
       return res.status(403).json({ success: false, message: 'You do not have access to this flat.' });
     }
 
-    // Update active context on User
+    // Update active context and role on User based on target flat's Building Admin access
+    const currentUser = await User.findByPk(userId, { attributes: ['id', 'role', 'flatId'] });
+    const updatePayload = { flatId: mapping.flatId, societyId: mapping.societyId };
+    if (mapping.flat?.isBuildingAdmin) {
+      updatePayload.role = 'ADMIN';
+    } else if (currentUser?.flatId) {
+      // Only demote flat-bound users when switching to a non-admin flat
+      updatePayload.role = 'OWNER';
+    }
+
     await User.update(
-      { flatId: mapping.flatId, societyId: mapping.societyId },
+      updatePayload,
       { where: { id: userId } }
     );
 
@@ -539,7 +550,7 @@ const switchFlat = async (req, res) => {
       attributes: { exclude: ['password'] },
       include: [
         { model: Society, as: 'society', attributes: ['id', 'name', 'city', 'address'] },
-        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'committeeRole', 'isBuildingAdmin'] },
       ],
     });
 
@@ -756,14 +767,15 @@ const rejectRequest = async (req, res) => {
 // ─── POST /api/auth/otp-login ──────────────────────────────────────────
 const otpLogin = async (req, res) => {
   try {
-    const phone = req.body.phone || req.body.mobile;
+    const rawPhone = req.body.phone || req.body.mobile;
+    const phone = rawPhone ? String(rawPhone).trim() : '';
     const { otp, buildingCode, societyId, flatNumber, wing, name } = req.body;
 
-    if (!phone || !otp) {
+    if (!phone || otp === undefined || otp === null || String(otp).trim() === '') {
       return res.status(400).json({ success: false, message: 'phone and otp are required.' });
     }
 
-    if (otp !== '0000') {
+    if (String(otp).trim() !== '0000') {
       return res.status(401).json({ success: false, message: 'Invalid OTP code.' });
     }
 
@@ -785,7 +797,7 @@ const otpLogin = async (req, res) => {
       where: { phone },
       include: [
         { model: Society, as: 'society', attributes: ['id', 'name', 'city'] },
-        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'ownerPhone', 'isBuildingAdmin'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'ownerPhone', 'committeeRole', 'isBuildingAdmin'] },
       ]
     });
 
@@ -794,11 +806,16 @@ const otpLogin = async (req, res) => {
     if (user) {
       // If user exists, check if their phone matches any pre-registered flat owner phone
       const matchedFlats = await Flat.findAll({
-        where: {
-          societyId: user.societyId,
-          ownerPhone: String(phone).trim(),
-        },
+        where: user.societyId
+          ? { societyId: user.societyId, ownerPhone: phone }
+          : { ownerPhone: phone },
       });
+
+      if (matchedFlats.length > 0 && !user.societyId) {
+        user.societyId = matchedFlats[0].societyId;
+        user.flatId = user.flatId || matchedFlats[0].id;
+        await user.save();
+      }
 
       for (const mf of matchedFlats) {
         const [mapping, created] = await UserFlat.findOrCreate({
@@ -822,26 +839,23 @@ const otpLogin = async (req, res) => {
         }
       }
     } else {
-      const cleanPhone = String(phone).trim();
       // Check if this mobile number is pre-registered on any flat in Neon DB
       const preRegisteredFlats = await Flat.findAll({
-        where: { ownerPhone: cleanPhone },
+        where: { ownerPhone: phone },
         include: [{ model: Society, as: 'society' }],
       });
 
       if (preRegisteredFlats.length > 0) {
         const primaryFlat = preRegisteredFlats[0];
-        const primarySociety = primaryFlat.society;
-        const bcrypt = require('bcryptjs');
         const hashedPassword = await bcrypt.hash('password123', 12);
-        const residentName = name || primaryFlat.ownerName || `Resident ${cleanPhone.slice(-4)}`;
+        const residentName = name || primaryFlat.ownerName || `Resident ${phone.slice(-4)}`;
         const userRole = primaryFlat.isBuildingAdmin ? 'ADMIN' : 'OWNER';
 
         user = await User.create({
           name: residentName,
-          email: `user.${cleanPhone}@maintainx.com`,
+          email: `user.${phone}@maintainx.com`,
           password: hashedPassword,
-          phone: cleanPhone,
+          phone,
           role: userRole,
           societyId: primaryFlat.societyId,
           flatId: primaryFlat.id,
@@ -864,93 +878,105 @@ const otpLogin = async (req, res) => {
         const cleanFlatNo = flatNumber ? String(flatNumber).trim() : null;
         const bCode = buildingCode ? String(buildingCode).trim() : null;
 
-        // STRICT VALIDATION: Refuse to create a resident account without flat and building!
         if (!cleanFlatNo || (!societyId && !bCode)) {
-          return res.status(400).json({
-            success: false,
-            isUnregistered: true,
-            message: 'No registered resident account found for this mobile number. Every resident account must include a building and flat number to be created.',
+          // For now, authenticate any mobile number when OTP is 0000 without requiring flat/building upfront
+          const hashedPassword = await bcrypt.hash('password123', 12);
+          const sanitizedDigits = phone.replace(/[^a-zA-Z0-9]/g, '') || String(Date.now());
+          let candidateEmail = `user.${sanitizedDigits}@maintainx.com`;
+          const existingEmail = await User.findOne({ where: { email: candidateEmail } });
+          if (existingEmail) {
+            candidateEmail = `user.${sanitizedDigits}.${Date.now()}@maintainx.com`;
+          }
+          const residentName = name || `Resident ${sanitizedDigits.slice(-4)}`;
+
+          user = await User.create({
+            name: residentName,
+            email: candidateEmail,
+            password: hashedPassword,
+            phone,
+            role: 'OWNER',
+            societyId: null,
+            flatId: null,
           });
+        } else {
+          // Resolve society
+          let society = null;
+          if (societyId) {
+            society = await Society.findByPk(societyId);
+          } else if (bCode) {
+            society = await Society.findOne({ where: { buildingCode: bCode } });
+          }
+
+          if (!society) {
+            return res.status(404).json({
+              success: false,
+              message: 'Building not found for the provided buildingCode or societyId.',
+            });
+          }
+
+          const cleanWing = (wing && String(wing).trim()) || 'Main';
+
+          // Find or create flat
+          let flat = await Flat.findOne({
+            where: {
+              societyId: society.id,
+              flatNumber: cleanFlatNo,
+              wing: cleanWing,
+            },
+          });
+
+          if (!flat) {
+            flat = await Flat.create({
+              societyId: society.id,
+              flatNumber: cleanFlatNo,
+              wing: cleanWing,
+              floor: 1,
+              type: 'FLAT',
+              isActive: true,
+            });
+          }
+
+          const isOwnerPhoneMatch = Boolean(
+            flat.ownerPhone && phone && String(flat.ownerPhone).trim() === phone
+          );
+          const isPreApproved = isOwnerPhoneMatch || flat.registrationSource === 'ADMIN_MANUAL';
+          const initialStatus = isPreApproved ? 'APPROVED' : 'PENDING';
+          const userRole = (flat.isBuildingAdmin && isOwnerPhoneMatch) ? 'ADMIN' : 'OWNER';
+
+          const hashedPassword = await bcrypt.hash('password123', 12);
+          const suffix = phone.slice(-4);
+          const residentName = name || (flat.ownerName ? flat.ownerName : `Resident ${suffix}`);
+
+          user = await User.create({
+            name: residentName,
+            email: `user.${phone}@maintainx.com`,
+            password: hashedPassword,
+            phone,
+            role: userRole,
+            societyId: society.id,
+            flatId: isPreApproved ? flat.id : null,
+          });
+
+          await UserFlat.create({
+            userId: user.id,
+            flatId: flat.id,
+            societyId: society.id,
+            role: userRole === 'ADMIN' ? 'OWNER' : userRole,
+            status: initialStatus,
+            approvalDate: isPreApproved ? new Date() : null,
+            notes: isPreApproved
+              ? 'Auto-approved: Mobile matches pre-registered flat owner phone.'
+              : 'Resident registration via OTP (pending building approval)',
+          });
+
+          if (isPreApproved) {
+            await flat.update({ isAppRegistered: true });
+          }
+
+          message = isPreApproved
+            ? `Account verified and linked to Flat ${flat.flatNumber} without admin approval (Owner Mobile Match).`
+            : `Resident account created and linked to Flat ${flat.flatNumber} in ${society.name}.`;
         }
-
-      // Resolve society
-      let society = null;
-      if (societyId) {
-        society = await Society.findByPk(societyId);
-      } else if (bCode) {
-        society = await Society.findOne({ where: { buildingCode: bCode } });
-      }
-
-      if (!society) {
-        return res.status(404).json({
-          success: false,
-          message: 'Building not found for the provided buildingCode or societyId.',
-        });
-      }
-
-      const cleanWing = (wing && String(wing).trim()) || 'Main';
-
-      // Find or create flat
-      let flat = await Flat.findOne({
-        where: {
-          societyId: society.id,
-          flatNumber: cleanFlatNo,
-          wing: cleanWing,
-        },
-      });
-
-      if (!flat) {
-        flat = await Flat.create({
-          societyId: society.id,
-          flatNumber: cleanFlatNo,
-          wing: cleanWing,
-          floor: 1,
-          type: 'FLAT',
-          isActive: true,
-        });
-      }
-
-      const isOwnerPhoneMatch = Boolean(
-        flat.ownerPhone && phone && String(flat.ownerPhone).trim() === String(phone).trim()
-      );
-      const isPreApproved = isOwnerPhoneMatch || flat.registrationSource === 'ADMIN_MANUAL';
-      const initialStatus = isPreApproved ? 'APPROVED' : 'PENDING';
-      const userRole = (flat.isBuildingAdmin && isOwnerPhoneMatch) ? 'ADMIN' : 'OWNER';
-
-      const bcrypt = require('bcryptjs');
-      const hashedPassword = await bcrypt.hash('password123', 12);
-      const suffix = phone.slice(-4);
-      const residentName = name || (flat.ownerName ? flat.ownerName : `Resident ${suffix}`);
-
-      user = await User.create({
-        name: residentName,
-        email: `user.${phone}@maintainx.com`,
-        password: hashedPassword,
-        phone: phone,
-        role: userRole,
-        societyId: society.id,
-        flatId: isPreApproved ? flat.id : null,
-      });
-
-      await UserFlat.create({
-        userId: user.id,
-        flatId: flat.id,
-        societyId: society.id,
-        role: userRole === 'ADMIN' ? 'OWNER' : userRole,
-        status: initialStatus,
-        approvalDate: isPreApproved ? new Date() : null,
-        notes: isPreApproved
-          ? 'Auto-approved: Mobile matches pre-registered flat owner phone.'
-          : 'Resident registration via OTP (pending building approval)',
-      });
-
-      if (isPreApproved) {
-        await flat.update({ isAppRegistered: true });
-      }
-
-      message = isPreApproved
-        ? `Account verified and linked to Flat ${flat.flatNumber} without admin approval (Owner Mobile Match).`
-        : `Resident account created and linked to Flat ${flat.flatNumber} in ${society.name}.`;
       }
     }
 

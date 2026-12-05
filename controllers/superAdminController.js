@@ -10,10 +10,40 @@ const {
   MaintenanceBill,
   Payment,
   Expense,
+  Income,
+  Notice,
+  Rule,
   SuperAdminUser,
   SuperAdminAuditLog,
 } = require('../models');
 const { JWT_SECRET, recordAuditLog } = require('../middleware/superAdminAuth');
+const {
+  VALID_COMMITTEE_ROLES,
+  KEY_OFFICE_BEARERS,
+  syncFlatAdminUsers,
+} = require('../services/committeeService');
+const {
+  generateBillsForSociety,
+  generateStatutoryBreakdown,
+  ensureBreakdownWithFine,
+} = require('./billController');
+
+/**
+ * Resolves a valid User.id inside a society for attribution on models whose FK references `users`,
+ * returning null if the society has no users yet.
+ */
+const resolveSocietyActorUserId = async (societyId) => {
+  const adminUser = await User.findOne({
+    where: { societyId, role: 'ADMIN', isActive: true },
+    attributes: ['id'],
+  });
+  if (adminUser) return adminUser.id;
+  const anyUser = await User.findOne({
+    where: { societyId },
+    attributes: ['id'],
+  });
+  return anyUser ? anyUser.id : null;
+};
 
 // ─── Initial Seeder for Super Admin ───────────────────────────────────────────
 const seedInitialSuperAdmin = async () => {
@@ -848,10 +878,20 @@ const createFlat = async (req, res) => {
       isMaintenanceExempt,
       maintenanceNotes,
       areaSqFt,
+      committeeRole,
+      isBuildingAdmin,
     } = req.body;
 
     if (!flatNumber) {
       return res.status(400).json({ success: false, message: 'Flat number is required.' });
+    }
+
+    const isSuperAdmin = req.superAdmin?.role === 'SUPER_ADMIN';
+    if (!isSuperAdmin && ((committeeRole && committeeRole !== 'SOCIETY_MEMBER') || isBuildingAdmin === true)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: Only Super Admin can assign committee roles or building admin access.',
+      });
     }
 
     const flat = await Flat.create({
@@ -869,9 +909,15 @@ const createFlat = async (req, res) => {
       residentType: residentType || 'OWNER',
       ownerName: ownerName || null,
       ownerPhone: ownerPhone || null,
+      committeeRole: isSuperAdmin && committeeRole ? committeeRole : 'SOCIETY_MEMBER',
+      isBuildingAdmin: isSuperAdmin ? Boolean(isBuildingAdmin) : false,
       isAppRegistered: Boolean(ownerName),
       registrationSource: 'ADMIN_MANUAL',
     });
+
+    if (flat.isBuildingAdmin) {
+      await syncFlatAdminUsers(flat);
+    }
 
     await recordAuditLog({
       req,
@@ -916,6 +962,16 @@ const updateFlat = async (req, res) => {
     const flat = await Flat.findByPk(flatId);
     if (!flat) {
       return res.status(404).json({ success: false, message: 'Flat not found.' });
+    }
+
+    const isSuperAdmin = req.superAdmin?.role === 'SUPER_ADMIN';
+    const isChangingRole = committeeRole !== undefined && committeeRole !== flat.committeeRole;
+    const isChangingAdmin = isBuildingAdmin !== undefined && Boolean(isBuildingAdmin) !== Boolean(flat.isBuildingAdmin);
+    if (!isSuperAdmin && (isChangingRole || isChangingAdmin)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: Only Super Admin can assign, update, or remove committee roles or building admin access.',
+      });
     }
 
     const oldState = { ...flat.toJSON() };
@@ -978,24 +1034,7 @@ const updateFlat = async (req, res) => {
 
     // 2. If isBuildingAdmin was updated, elevate or demote linked users
     if (isBuildingAdmin !== undefined) {
-      const userFlats = await UserFlat.findAll({ where: { flatId: flat.id } });
-      const userIds = userFlats.map((u) => u.userId);
-
-      if (flat.isBuildingAdmin) {
-        if (userIds.length > 0) {
-          await User.update({ role: 'ADMIN' }, { where: { id: userIds, societyId: flat.societyId }, validate: false });
-        }
-        if (flat.ownerPhone) {
-          await User.update({ role: 'ADMIN' }, { where: { phone: flat.ownerPhone, societyId: flat.societyId }, validate: false });
-        }
-      } else {
-        if (userIds.length > 0) {
-          await User.update({ role: 'OWNER' }, { where: { id: userIds, societyId: flat.societyId, role: 'ADMIN' }, validate: false });
-        }
-        if (flat.ownerPhone) {
-          await User.update({ role: 'OWNER' }, { where: { phone: flat.ownerPhone, societyId: flat.societyId, role: 'ADMIN' }, validate: false });
-        }
-      }
+      await syncFlatAdminUsers(flat);
     }
 
     await recordAuditLog({
@@ -1023,27 +1062,13 @@ const toggleFlatBuildingAdmin = async (req, res) => {
     const flat = await Flat.findByPk(flatId);
     if (!flat) return res.status(404).json({ success: false, message: 'Flat not found.' });
 
-    flat.isBuildingAdmin = !flat.isBuildingAdmin;
+    flat.isBuildingAdmin =
+      req.body?.isBuildingAdmin !== undefined
+        ? Boolean(req.body.isBuildingAdmin)
+        : !flat.isBuildingAdmin;
     await flat.save();
 
-    const userFlats = await UserFlat.findAll({ where: { flatId: flat.id } });
-    const userIds = userFlats.map((u) => u.userId);
-
-    if (flat.isBuildingAdmin) {
-      if (userIds.length > 0) {
-        await User.update({ role: 'ADMIN' }, { where: { id: userIds, societyId: flat.societyId }, validate: false });
-      }
-      if (flat.ownerPhone) {
-        await User.update({ role: 'ADMIN' }, { where: { phone: flat.ownerPhone, societyId: flat.societyId }, validate: false });
-      }
-    } else {
-      if (userIds.length > 0) {
-        await User.update({ role: 'OWNER' }, { where: { id: userIds, societyId: flat.societyId, role: 'ADMIN' }, validate: false });
-      }
-      if (flat.ownerPhone) {
-        await User.update({ role: 'OWNER' }, { where: { phone: flat.ownerPhone, societyId: flat.societyId, role: 'ADMIN' }, validate: false });
-      }
-    }
+    await syncFlatAdminUsers(flat);
 
     await recordAuditLog({
       req,
@@ -1070,21 +1095,34 @@ const toggleFlatBuildingAdmin = async (req, res) => {
 const setFlatCommitteeRole = async (req, res) => {
   try {
     const { flatId } = req.params;
-    const { committeeRole, reason } = req.body;
-    const validRoles = ['SOCIETY_MEMBER', 'CHAIRMAN', 'SECRETARY', 'TREASURER', 'COMMITTEE_MEMBER'];
-    if (!validRoles.includes(committeeRole)) {
+    const { committeeRole, isBuildingAdmin, replaceExisting = false, reason } = req.body;
+    if (!VALID_COMMITTEE_ROLES.includes(committeeRole)) {
       return res.status(400).json({
         success: false,
-        message: `Invalid committee role. Must be one of: ${validRoles.join(', ')}`,
+        message: `Invalid committee role. Must be one of: ${VALID_COMMITTEE_ROLES.join(', ')}`,
       });
     }
 
     const flat = await Flat.findByPk(flatId);
     if (!flat) return res.status(404).json({ success: false, message: 'Flat not found.' });
 
+    if (replaceExisting && KEY_OFFICE_BEARERS.includes(committeeRole)) {
+      await Flat.update(
+        { committeeRole: 'COMMITTEE_MEMBER' },
+        { where: { societyId: flat.societyId, committeeRole, id: { [Op.ne]: flat.id } } }
+      );
+    }
+
     const oldRole = flat.committeeRole;
     flat.committeeRole = committeeRole;
+    if (isBuildingAdmin !== undefined) {
+      flat.isBuildingAdmin = Boolean(isBuildingAdmin);
+    }
     await flat.save();
+
+    if (isBuildingAdmin !== undefined) {
+      await syncFlatAdminUsers(flat);
+    }
 
     await recordAuditLog({
       req,
@@ -1099,6 +1137,7 @@ const setFlatCommitteeRole = async (req, res) => {
       success: true,
       message: `Designation updated to ${committeeRole}.`,
       committeeRole: flat.committeeRole,
+      isBuildingAdmin: flat.isBuildingAdmin,
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -1183,10 +1222,13 @@ const linkResidentToFlat = async (req, res) => {
     // Find or create User
     let user = await User.findOne({ where: { phone: phone.trim() } });
     if (!user) {
+      const bcryptHash = await bcrypt.hash('password123', 10);
       user = await User.create({
         phone: phone.trim(),
+        email: `user.${phone.trim()}@maintainx.com`,
+        password: bcryptHash,
         name: (name && name.trim()) || `Resident ${flat.flatNumber}`,
-        role: 'resident',
+        role: 'OWNER',
         societyId: flat.societyId,
         flatId: flat.id,
       });
@@ -1295,7 +1337,16 @@ const getSocietyBills = async (req, res) => {
 const overrideMaintenanceBill = async (req, res) => {
   try {
     const { billId } = req.params;
-    const { amount, status, paidAmount, reason } = req.body;
+    const {
+      amount,
+      status,
+      fineAmount,
+      fineReason,
+      deductionAmount,
+      deductionReason,
+      lateFee,
+      reason,
+    } = req.body;
 
     if (!reason || !reason.trim()) {
       return res.status(400).json({
@@ -1315,13 +1366,35 @@ const overrideMaintenanceBill = async (req, res) => {
     const beforeState = {
       totalAmount: bill.totalAmount,
       baseAmount: bill.baseAmount,
+      fineAmount: bill.fineAmount,
+      deductionAmount: bill.deductionAmount,
+      lateFee: bill.lateFee,
       status: bill.status,
     };
 
-    if (amount !== undefined) {
-      bill.totalAmount = parseFloat(amount);
-      bill.baseAmount = parseFloat(amount);
+    const nextBase = amount !== undefined && amount !== '' ? parseFloat(amount) : parseFloat(bill.baseAmount || 0);
+    const nextFine = fineAmount !== undefined && fineAmount !== '' ? parseFloat(fineAmount) : parseFloat(bill.fineAmount || 0);
+    const nextDeduction = deductionAmount !== undefined && deductionAmount !== '' ? parseFloat(deductionAmount) : parseFloat(bill.deductionAmount || 0);
+    const nextLateFee = lateFee !== undefined && lateFee !== '' ? parseFloat(lateFee) : parseFloat(bill.lateFee || 0);
+
+    const hasNumericAdjustment =
+      amount !== undefined ||
+      fineAmount !== undefined ||
+      deductionAmount !== undefined ||
+      lateFee !== undefined;
+
+    if (hasNumericAdjustment) {
+      bill.baseAmount = nextBase;
+      bill.fineAmount = nextFine;
+      bill.deductionAmount = nextDeduction;
+      bill.lateFee = nextLateFee;
+      if (fineReason !== undefined) bill.fineReason = fineReason;
+      if (deductionReason !== undefined) bill.deductionReason = deductionReason;
+      bill.totalAmount = Math.max(0, parseFloat((nextBase + nextLateFee + nextFine - nextDeduction).toFixed(2)));
+      const baseBreakdown = amount !== undefined ? generateStatutoryBreakdown(nextBase) : bill.breakdown;
+      bill.breakdown = ensureBreakdownWithFine(baseBreakdown, nextBase, nextFine, bill.fineReason);
     }
+
     if (status !== undefined) {
       bill.status = status;
     }
@@ -1335,7 +1408,12 @@ const overrideMaintenanceBill = async (req, res) => {
       reason: reason.trim(),
       timestamp: new Date().toISOString(),
       before: beforeState,
-      after: { totalAmount: bill.totalAmount, status: bill.status },
+      after: {
+        totalAmount: bill.totalAmount,
+        fineAmount: bill.fineAmount,
+        deductionAmount: bill.deductionAmount,
+        status: bill.status,
+      },
     });
     bill.statusHistory = history;
 
@@ -1352,7 +1430,12 @@ const overrideMaintenanceBill = async (req, res) => {
         flat: bill.flat ? `${bill.flat.wing}-${bill.flat.flatNumber}` : null,
         month: `${bill.month} ${bill.year}`,
         before: beforeState,
-        after: { totalAmount: bill.totalAmount, status: bill.status },
+        after: {
+          totalAmount: bill.totalAmount,
+          fineAmount: bill.fineAmount,
+          deductionAmount: bill.deductionAmount,
+          status: bill.status,
+        },
       },
     });
 
@@ -1368,24 +1451,492 @@ const overrideMaintenanceBill = async (req, res) => {
 };
 
 /**
+ * Generates monthly maintenance bills for a society (same logic as Building Admin)
+ */
+const generateSocietyBills = async (req, res) => {
+  try {
+    const societyId = parseInt(req.params.id, 10);
+    const { month, year, dueDayOfMonth = 25, lateFeeAmount = 0, overrideAmount, breakdown } = req.body;
+
+    const data = await generateBillsForSociety({
+      societyId,
+      month,
+      year,
+      dueDayOfMonth,
+      lateFeeAmount,
+      overrideAmount,
+      customBreakdown: breakdown,
+    });
+
+    await recordAuditLog({
+      req,
+      action: 'GENERATE_BILLS',
+      targetSocietyId: societyId,
+      targetEntity: 'MaintenanceBill',
+      reason: `Generated bills for ${data.month}/${data.year}: ${data.created} created, ${data.skipped} skipped`,
+      diff: { month: data.month, year: data.year, created: data.created, skipped: data.skipped },
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Bills generated: ${data.created} created, ${data.skipped} already existed.`,
+      data,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Pending Resident Join Requests (Approvals parity with Building Admin)
+ */
+const getSocietyPendingRequests = async (req, res) => {
+  try {
+    const societyId = parseInt(req.params.id, 10);
+    const pending = await UserFlat.findAll({
+      where: { societyId, status: 'PENDING' },
+      include: [
+        { model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'wing', 'ownerName', 'ownerPhone', 'maxAccounts'] },
+      ],
+      order: [['createdAt', 'DESC']],
+    });
+
+    res.json({ success: true, count: pending.length, requests: pending });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const approveJoinRequest = async (req, res) => {
+  try {
+    const { userFlatId } = req.params;
+    const mapping = await UserFlat.findByPk(userFlatId, {
+      include: [
+        { model: User, as: 'user', attributes: ['id', 'name', 'phone', 'flatId', 'societyId'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'wing'] },
+      ],
+    });
+    if (!mapping) return res.status(404).json({ success: false, message: 'Join request not found.' });
+
+    mapping.status = 'APPROVED';
+    mapping.approvalDate = new Date();
+    await mapping.save();
+
+    if (mapping.user && !mapping.user.flatId) {
+      await User.update(
+        { flatId: mapping.flatId, societyId: mapping.societyId },
+        { where: { id: mapping.userId } }
+      );
+    }
+    await Flat.update({ isAppRegistered: true }, { where: { id: mapping.flatId } });
+
+    await recordAuditLog({
+      req,
+      action: 'APPROVE_JOIN_REQUEST',
+      targetSocietyId: mapping.societyId,
+      targetEntity: 'UserFlat',
+      targetId: mapping.id,
+      reason: req.body?.reason || `Approved resident ${mapping.user?.name || mapping.userId} for Flat ${mapping.flat?.wing}-${mapping.flat?.flatNumber}`,
+    });
+
+    res.json({ success: true, message: 'Resident join request approved.' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const rejectJoinRequest = async (req, res) => {
+  try {
+    const { userFlatId } = req.params;
+    const mapping = await UserFlat.findByPk(userFlatId, {
+      include: [
+        { model: User, as: 'user', attributes: ['id', 'name', 'phone'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'wing'] },
+      ],
+    });
+    if (!mapping) return res.status(404).json({ success: false, message: 'Join request not found.' });
+
+    mapping.status = 'REJECTED';
+    await mapping.save();
+
+    await recordAuditLog({
+      req,
+      action: 'REJECT_JOIN_REQUEST',
+      targetSocietyId: mapping.societyId,
+      targetEntity: 'UserFlat',
+      targetId: mapping.id,
+      reason: req.body?.reason || `Rejected resident ${mapping.user?.name || mapping.userId} for Flat ${mapping.flat?.wing}-${mapping.flat?.flatNumber}`,
+    });
+
+    res.json({ success: true, message: 'Resident join request rejected.' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
  * Gets expenses ledger for a building
  */
 const getSocietyExpenses = async (req, res) => {
   try {
-    const { id } = req.params;
+    const societyId = parseInt(req.params.id, 10);
     const { month, year } = req.query;
 
-    const where = { societyId: id };
-    if (month) where.month = month;
+    const where = { societyId };
+    if (month) where.month = parseInt(month, 10);
     if (year) where.year = parseInt(year, 10);
 
     const expenses = await Expense.findAll({
       where,
-      order: [['date', 'DESC']],
+      order: [['year', 'DESC'], ['month', 'DESC'], ['createdAt', 'DESC']],
       include: [{ model: User, as: 'createdBy', attributes: ['name', 'phone'] }],
     });
 
     res.json({ success: true, count: expenses.length, expenses });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const createSocietyExpense = async (req, res) => {
+  try {
+    const societyId = parseInt(req.params.id, 10);
+    const { category, amount, description, month, year, isRecurring = false } = req.body;
+    const validCategories = ['ELECTRICITY', 'WATER', 'CLEANING', 'AMC', 'REPAIRS', 'SECURITY', 'LIFT', 'OTHER'];
+
+    if (!category || amount === undefined || !month || !year) {
+      return res.status(400).json({ success: false, message: 'category, amount, month, and year are required.' });
+    }
+    const cat = String(category).toUpperCase();
+    if (!validCategories.includes(cat)) {
+      return res.status(400).json({ success: false, message: `Invalid category. Must be one of: ${validCategories.join(', ')}` });
+    }
+
+    const createdById = await resolveSocietyActorUserId(societyId);
+    const expense = await Expense.create({
+      societyId,
+      createdById,
+      category: cat,
+      amount: parseFloat(amount),
+      description: description || null,
+      month: parseInt(month, 10),
+      year: parseInt(year, 10),
+      isRecurring: Boolean(isRecurring),
+    });
+
+    await recordAuditLog({
+      req,
+      action: 'CREATE_EXPENSE',
+      targetSocietyId: societyId,
+      targetEntity: 'Expense',
+      targetId: expense.id,
+      reason: `Added ${cat} expense of ₹${expense.amount} (${expense.month}/${expense.year})`,
+    });
+
+    res.status(201).json({ success: true, message: 'Expense added.', expense });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const updateSocietyExpense = async (req, res) => {
+  try {
+    const { expenseId } = req.params;
+    const expense = await Expense.findByPk(expenseId);
+    if (!expense) return res.status(404).json({ success: false, message: 'Expense not found.' });
+
+    const { category, amount, description, month, year, isRecurring } = req.body;
+    const validCategories = ['ELECTRICITY', 'WATER', 'CLEANING', 'AMC', 'REPAIRS', 'SECURITY', 'LIFT', 'OTHER'];
+    if (category && !validCategories.includes(String(category).toUpperCase())) {
+      return res.status(400).json({ success: false, message: `Invalid category. Must be one of: ${validCategories.join(', ')}` });
+    }
+
+    await expense.update({
+      ...(category && { category: String(category).toUpperCase() }),
+      ...(amount !== undefined && { amount: parseFloat(amount) }),
+      ...(description !== undefined && { description }),
+      ...(month !== undefined && { month: parseInt(month, 10) }),
+      ...(year !== undefined && { year: parseInt(year, 10) }),
+      ...(isRecurring !== undefined && { isRecurring: Boolean(isRecurring) }),
+    });
+
+    await recordAuditLog({
+      req,
+      action: 'UPDATE_EXPENSE',
+      targetSocietyId: expense.societyId,
+      targetEntity: 'Expense',
+      targetId: expense.id,
+      reason: req.body?.reason || `Updated ${expense.category} expense (₹${expense.amount})`,
+    });
+
+    res.json({ success: true, message: 'Expense updated.', expense });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const deleteSocietyExpense = async (req, res) => {
+  try {
+    const { expenseId } = req.params;
+    const expense = await Expense.findByPk(expenseId);
+    if (!expense) return res.status(404).json({ success: false, message: 'Expense not found.' });
+
+    const { societyId, category, amount } = expense;
+    await expense.destroy();
+
+    await recordAuditLog({
+      req,
+      action: 'DELETE_EXPENSE',
+      targetSocietyId: societyId,
+      targetEntity: 'Expense',
+      targetId: expenseId,
+      reason: `Deleted ${category} expense (₹${amount})`,
+    });
+
+    res.json({ success: true, message: 'Expense deleted.' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Other Society Revenue (Incomes) management
+ */
+const getSocietyIncomes = async (req, res) => {
+  try {
+    const societyId = parseInt(req.params.id, 10);
+    const { month, year } = req.query;
+    const where = { societyId };
+    if (month) where.month = parseInt(month, 10);
+    if (year) where.year = parseInt(year, 10);
+
+    const incomes = await Income.findAll({
+      where,
+      order: [['year', 'DESC'], ['month', 'DESC'], ['createdAt', 'DESC']],
+      include: [{ model: User, as: 'createdBy', attributes: ['name', 'phone'] }],
+    });
+    const totalIncome = incomes.reduce((sum, item) => sum + parseFloat(item.amount), 0);
+
+    res.json({ success: true, count: incomes.length, totalIncome: parseFloat(totalIncome.toFixed(2)), incomes });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const createSocietyIncome = async (req, res) => {
+  try {
+    const societyId = parseInt(req.params.id, 10);
+    const { title, amount, category = 'OTHER', payerName, month, year, paymentMethod = 'NET_BANKING', notes, isRecurring = false } = req.body;
+    if (!title || amount === undefined || !month || !year) {
+      return res.status(400).json({ success: false, message: 'title, amount, month, and year are required.' });
+    }
+
+    const createdById = await resolveSocietyActorUserId(societyId);
+    const receiptNo = `REC-INC-${Date.now().toString().slice(-6)}`;
+    const income = await Income.create({
+      societyId,
+      createdById,
+      title: String(title).trim(),
+      amount: parseFloat(amount),
+      category: String(category).toUpperCase(),
+      payerName: payerName ? String(payerName).trim() : null,
+      month: parseInt(month, 10),
+      year: parseInt(year, 10),
+      paymentMethod: String(paymentMethod).toUpperCase(),
+      receiptNo,
+      notes: notes ? String(notes).trim() : null,
+      isRecurring: Boolean(isRecurring),
+    });
+
+    await recordAuditLog({
+      req,
+      action: 'CREATE_INCOME',
+      targetSocietyId: societyId,
+      targetEntity: 'Income',
+      targetId: income.id,
+      reason: `Recorded society income "${income.title}" (₹${income.amount})`,
+    });
+
+    res.status(201).json({ success: true, message: 'Society income recorded.', income });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const deleteSocietyIncome = async (req, res) => {
+  try {
+    const { incomeId } = req.params;
+    const income = await Income.findByPk(incomeId);
+    if (!income) return res.status(404).json({ success: false, message: 'Income record not found.' });
+
+    const { societyId, title, amount } = income;
+    await income.destroy();
+
+    await recordAuditLog({
+      req,
+      action: 'DELETE_INCOME',
+      targetSocietyId: societyId,
+      targetEntity: 'Income',
+      targetId: incomeId,
+      reason: `Deleted society income "${title}" (₹${amount})`,
+    });
+
+    res.json({ success: true, message: 'Income record deleted.' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Notice Board management
+ */
+const getSocietyNotices = async (req, res) => {
+  try {
+    const societyId = parseInt(req.params.id, 10);
+    const notices = await Notice.findAll({
+      where: { societyId },
+      order: [['createdAt', 'DESC']],
+      include: [{ model: User, as: 'postedBy', attributes: ['name', 'role'] }],
+    });
+    res.json({ success: true, count: notices.length, notices });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const createSocietyNotice = async (req, res) => {
+  try {
+    const societyId = parseInt(req.params.id, 10);
+    const { title, body, type = 'NOTICE' } = req.body;
+    const validTypes = ['NOTICE', 'ANNOUNCEMENT', 'ALERT', 'EVENT'];
+    if (!title || !body) {
+      return res.status(400).json({ success: false, message: 'title and body are required.' });
+    }
+    const t = String(type).toUpperCase();
+    if (!validTypes.includes(t)) {
+      return res.status(400).json({ success: false, message: `type must be one of: ${validTypes.join(', ')}` });
+    }
+
+    const postedById = await resolveSocietyActorUserId(societyId);
+    const notice = await Notice.create({
+      societyId,
+      postedById,
+      title: String(title).trim(),
+      body: String(body).trim(),
+      type: t,
+    });
+
+    await recordAuditLog({
+      req,
+      action: 'CREATE_NOTICE',
+      targetSocietyId: societyId,
+      targetEntity: 'Notice',
+      targetId: notice.id,
+      reason: `Posted ${t} notice: "${notice.title}"`,
+    });
+
+    res.status(201).json({ success: true, message: 'Notice posted.', notice });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const deleteSocietyNotice = async (req, res) => {
+  try {
+    const { noticeId } = req.params;
+    const notice = await Notice.findByPk(noticeId);
+    if (!notice) return res.status(404).json({ success: false, message: 'Notice not found.' });
+
+    const { societyId, title } = notice;
+    await notice.destroy();
+
+    await recordAuditLog({
+      req,
+      action: 'DELETE_NOTICE',
+      targetSocietyId: societyId,
+      targetEntity: 'Notice',
+      targetId: noticeId,
+      reason: `Deleted notice: "${title}"`,
+    });
+
+    res.json({ success: true, message: 'Notice deleted.' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Guideline Rules management
+ */
+const getSocietyRules = async (req, res) => {
+  try {
+    const societyId = parseInt(req.params.id, 10);
+    const rules = await Rule.findAll({
+      where: { societyId },
+      order: [['order', 'ASC'], ['createdAt', 'ASC']],
+      include: [{ model: User, as: 'updatedBy', attributes: ['name'] }],
+    });
+    res.json({ success: true, count: rules.length, rules });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const createSocietyRule = async (req, res) => {
+  try {
+    const societyId = parseInt(req.params.id, 10);
+    const { title, description, order = 0 } = req.body;
+    if (!title || !description) {
+      return res.status(400).json({ success: false, message: 'title and description are required.' });
+    }
+
+    const updatedById = await resolveSocietyActorUserId(societyId);
+    const rule = await Rule.create({
+      societyId,
+      updatedById,
+      title: String(title).trim(),
+      description: String(description).trim(),
+      order: parseInt(order, 10) || 0,
+    });
+
+    await recordAuditLog({
+      req,
+      action: 'CREATE_RULE',
+      targetSocietyId: societyId,
+      targetEntity: 'Rule',
+      targetId: rule.id,
+      reason: `Published building rule: "${rule.title}"`,
+    });
+
+    res.status(201).json({ success: true, message: 'Rule added.', rule });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const deleteSocietyRule = async (req, res) => {
+  try {
+    const { ruleId } = req.params;
+    const rule = await Rule.findByPk(ruleId);
+    if (!rule) return res.status(404).json({ success: false, message: 'Rule not found.' });
+
+    const { societyId, title } = rule;
+    await rule.destroy();
+
+    await recordAuditLog({
+      req,
+      action: 'DELETE_RULE',
+      targetSocietyId: societyId,
+      targetEntity: 'Rule',
+      targetId: ruleId,
+      reason: `Deleted building rule: "${title}"`,
+    });
+
+    res.json({ success: true, message: 'Rule deleted.' });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -1439,7 +1990,23 @@ module.exports = {
   unlinkResidentFromFlat,
   linkResidentToFlat,
   getSocietyBills,
+  generateSocietyBills,
   overrideMaintenanceBill,
+  getSocietyPendingRequests,
+  approveJoinRequest,
+  rejectJoinRequest,
   getSocietyExpenses,
+  createSocietyExpense,
+  updateSocietyExpense,
+  deleteSocietyExpense,
+  getSocietyIncomes,
+  createSocietyIncome,
+  deleteSocietyIncome,
+  getSocietyNotices,
+  createSocietyNotice,
+  deleteSocietyNotice,
+  getSocietyRules,
+  createSocietyRule,
+  deleteSocietyRule,
   getAuditLogs,
 };

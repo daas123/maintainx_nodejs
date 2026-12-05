@@ -76,119 +76,148 @@ const ensureBreakdownWithFine = (breakdown, baseAmount, fineAmount, fineReason) 
   return list;
 };
 
+const generateBillsForSociety = async ({
+  societyId,
+  month,
+  year,
+  dueDayOfMonth = 25,
+  lateFeeAmount = 0,
+  overrideAmount,
+  customBreakdown,
+}) => {
+  const m = parseInt(month, 10);
+  const y = parseInt(year, 10);
+  if (!m || !y) {
+    const err = new Error('month and year are required.');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (m < 1 || m > 12) {
+    const err = new Error('month must be 1–12.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const flats = await Flat.findAll({ where: { societyId, isActive: true } });
+  if (!flats.length) {
+    const err = new Error('No active flats found. Add flats first.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let baseAmount;
+  if (overrideAmount !== undefined && overrideAmount !== null && overrideAmount !== '') {
+    baseAmount = parseFloat(overrideAmount);
+  } else {
+    const aggregate = await Expense.findOne({
+      where: { societyId, month: m, year: y },
+      attributes: [[fn('SUM', col('amount')), 'total']],
+      raw: true,
+    });
+    const totalExpenses = parseFloat(aggregate?.total || 0);
+    if (!totalExpenses) {
+      const err = new Error(`No expenses found for ${m}/${y}. Add expenses first or supply overrideAmount.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    baseAmount = parseFloat((totalExpenses / flats.length).toFixed(2));
+  }
+
+  const lateFee = parseFloat(lateFeeAmount || 0);
+  const totalAmount = parseFloat((baseAmount + lateFee).toFixed(2));
+  const billDate = new Date(y, m - 1, 1);
+  const dueDate = new Date(y, m - 1, parseInt(dueDayOfMonth || 25, 10));
+
+  const billBreakdown = (customBreakdown && Array.isArray(customBreakdown) && customBreakdown.length > 0)
+    ? customBreakdown
+    : generateStatutoryBreakdown(baseAmount);
+
+  let created = 0, skipped = 0;
+
+  for (let i = 0; i < flats.length; i++) {
+    const flat = flats[i];
+    const exists = await MaintenanceBill.findOne({ where: { flatId: flat.id, month: m, year: y } });
+    if (exists) { skipped++; continue; }
+
+    const fyStart = y.toString().slice(-2);
+    const fyEnd = (y + 1).toString().slice(-2);
+    const billNo = `${100 + i + 1}\\${fyStart}-${fyEnd}`;
+
+    let flatBase = baseAmount;
+    let flatStatus = 'PENDING';
+    let flatBreakdown = billBreakdown;
+
+    if (flat.isMaintenanceExempt) {
+      flatBase = 0;
+      flatStatus = 'PAID';
+      flatBreakdown = [{ head: 'Exempted Maintenance', amount: 0, description: flat.maintenanceNotes || 'Unit Maintenance Exemption' }];
+    } else if (flat.maintenanceAmount !== null && flat.maintenanceAmount !== undefined) {
+      flatBase = parseFloat(flat.maintenanceAmount);
+      flatBreakdown = generateStatutoryBreakdown(flatBase);
+    }
+
+    const flatTotal = parseFloat((flatBase + lateFee).toFixed(2));
+
+    await MaintenanceBill.create({
+      societyId,
+      flatId: flat.id,
+      month: m,
+      year: y,
+      billNo,
+      billDate,
+      dueDate,
+      baseAmount: flatBase,
+      breakdown: flatBreakdown,
+      lateFee,
+      fineAmount: 0,
+      fineReason: null,
+      deductionAmount: 0,
+      deductionReason: null,
+      totalAmount: flatTotal,
+      status: flatStatus,
+    });
+    created++;
+  }
+
+  return {
+    month: m,
+    year: y,
+    baseAmount,
+    breakdown: billBreakdown,
+    lateFee,
+    totalAmount,
+    dueDate,
+    created,
+    skipped,
+  };
+};
+
 // ─── POST /api/bills/generate ─────────────────────────────────────────────────
 const generateBills = async (req, res) => {
   try {
     const { month, year, dueDayOfMonth = 25, lateFeeAmount = 0, overrideAmount, breakdown: customBreakdown } = req.body;
     const societyId = req.user.societyId;
+    const resolvedOverride = overrideAmount !== undefined ? overrideAmount : req.body.amount;
 
-    if (!month || !year) {
-      return res.status(400).json({ success: false, message: 'month and year are required.' });
-    }
-    const m = parseInt(month), y = parseInt(year);
-    if (m < 1 || m > 12) return res.status(400).json({ success: false, message: 'month must be 1–12.' });
-
-    const flats = await Flat.findAll({ where: { societyId, isActive: true } });
-    if (!flats.length) {
-      return res.status(400).json({ success: false, message: 'No active flats found. Add flats first.' });
-    }
-
-    let baseAmount;
-    if (overrideAmount !== undefined) {
-      baseAmount = parseFloat(overrideAmount);
-    } else if (req.body.amount !== undefined) {
-      baseAmount = parseFloat(req.body.amount);
-    } else {
-      const aggregate = await Expense.findOne({
-        where: { societyId, month: m, year: y },
-        attributes: [[fn('SUM', col('amount')), 'total']],
-        raw: true,
-      });
-      const totalExpenses = parseFloat(aggregate?.total || 0);
-      if (!totalExpenses) {
-        return res.status(400).json({
-          success: false,
-          message: `No expenses found for ${m}/${y}. Add expenses first or supply overrideAmount.`,
-        });
-      }
-      baseAmount = parseFloat((totalExpenses / flats.length).toFixed(2));
-    }
-
-    const lateFee = parseFloat(lateFeeAmount);
-    const totalAmount = parseFloat((baseAmount + lateFee).toFixed(2));
-    const billDate = new Date(y, m - 1, 1);
-    const dueDate = new Date(y, m - 1, parseInt(dueDayOfMonth));
-
-    // Construct statutory breakdown
-    const billBreakdown = (customBreakdown && Array.isArray(customBreakdown) && customBreakdown.length > 0)
-      ? customBreakdown
-      : generateStatutoryBreakdown(baseAmount);
-
-    let created = 0, skipped = 0;
-
-    for (let i = 0; i < flats.length; i++) {
-      const flat = flats[i];
-      const exists = await MaintenanceBill.findOne({ where: { flatId: flat.id, month: m, year: y } });
-      if (exists) { skipped++; continue; }
-
-      // Generate authentic bill number e.g. 124\23-24
-      const fyStart = y.toString().slice(-2);
-      const fyEnd = (y + 1).toString().slice(-2);
-      const billNo = `${100 + i + 1}\\${fyStart}-${fyEnd}`;
-
-      // Check if flat is maintenance exempt or has custom maintenance fee
-      let flatBase = baseAmount;
-      let flatStatus = 'PENDING';
-      let flatBreakdown = billBreakdown;
-
-      if (flat.isMaintenanceExempt) {
-        flatBase = 0;
-        flatStatus = 'PAID';
-        flatBreakdown = [{ head: 'Exempted Maintenance', amount: 0, description: flat.maintenanceNotes || 'Unit Maintenance Exemption' }];
-      } else if (flat.maintenanceAmount !== null && flat.maintenanceAmount !== undefined) {
-        flatBase = parseFloat(flat.maintenanceAmount);
-        flatBreakdown = generateStatutoryBreakdown(flatBase);
-      }
-
-      const flatTotal = parseFloat((flatBase + lateFee).toFixed(2));
-
-      await MaintenanceBill.create({
-        societyId,
-        flatId: flat.id,
-        month: m,
-        year: y,
-        billNo,
-        billDate,
-        dueDate,
-        baseAmount: flatBase,
-        breakdown: flatBreakdown,
-        lateFee,
-        fineAmount: 0,
-        fineReason: null,
-        deductionAmount: 0,
-        deductionReason: null,
-        totalAmount: flatTotal,
-        status: flatStatus,
-      });
-      created++;
-    }
+    const data = await generateBillsForSociety({
+      societyId,
+      month,
+      year,
+      dueDayOfMonth,
+      lateFeeAmount,
+      overrideAmount: resolvedOverride,
+      customBreakdown,
+    });
 
     res.status(201).json({
       success: true,
-      message: `Bills generated: ${created} created, ${skipped} already existed.`,
-      data: {
-        month: m,
-        year: y,
-        baseAmount,
-        breakdown: billBreakdown,
-        lateFee,
-        totalAmount,
-        dueDate,
-        created,
-        skipped,
-      },
+      message: `Bills generated: ${data.created} created, ${data.skipped} already existed.`,
+      data,
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     console.error('GenerateBills error:', err);
     res.status(500).json({ success: false, message: 'Internal server error.' });
   }
@@ -426,6 +455,7 @@ const adjustBill = async (req, res) => {
 
 module.exports = {
   generateBills,
+  generateBillsForSociety,
   listBills,
   myBills,
   getBill,
@@ -433,4 +463,5 @@ module.exports = {
   adjustBill,
   numberToWords,
   generateStatutoryBreakdown,
+  ensureBreakdownWithFine,
 };

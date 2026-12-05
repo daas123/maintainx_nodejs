@@ -19,18 +19,6 @@ const User = sequelize.define('User', {
 }, {
   tableName: 'users',
   underscored: true,
-  validate: {
-    residentMustIncludeFlatAndBuilding() {
-      if (this.role !== 'ADMIN') {
-        if (!this.societyId) {
-          throw new Error('Resident accounts must be associated with a valid building (societyId). Account creation rejected.');
-        }
-        if (!this.flatId) {
-          throw new Error('Resident accounts must include a flat number (flatId). Account creation without a flat number is strictly prohibited.');
-        }
-      }
-    },
-  },
 });
 
 module.exports = User;

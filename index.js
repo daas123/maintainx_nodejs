@@ -37,6 +37,7 @@ app.use('/api/rules',     require('./routes/rules'));
 app.use('/api/help',      require('./routes/help'));
 app.use('/api/dashboard', require('./routes/dashboard'));
 app.use('/api/polls',     require('./routes/polls'));
+app.use('/api/committee', require('./routes/committee'));
 app.use('/api/super-admin', require('./routes/superAdmin'));
 
 // ─── Seeder Route (Demo Data) ───────────────────────────────────────────────
@@ -81,6 +82,10 @@ const start = async () => {
     try {
       await sequelize.query('ALTER TABLE users ALTER COLUMN society_id DROP NOT NULL;');
       await sequelize.query('ALTER TABLE users ALTER COLUMN flat_id DROP NOT NULL;');
+      await sequelize.query('ALTER TABLE expenses ALTER COLUMN created_by_id DROP NOT NULL;');
+      await sequelize.query('ALTER TABLE incomes ALTER COLUMN created_by_id DROP NOT NULL;');
+      await sequelize.query('ALTER TABLE notices ALTER COLUMN posted_by_id DROP NOT NULL;');
+      await sequelize.query('ALTER TABLE rules ALTER COLUMN updated_by_id DROP NOT NULL;');
       await sequelize.query('ALTER TABLE expenses ADD COLUMN IF NOT EXISTS is_recurring BOOLEAN DEFAULT FALSE;');
       await sequelize.query('ALTER TABLE incomes ADD COLUMN IF NOT EXISTS is_recurring BOOLEAN DEFAULT FALSE;');
       await sequelize.query('ALTER TABLE maintenance_bills ADD COLUMN IF NOT EXISTS status_history JSONB DEFAULT \'[]\';');
