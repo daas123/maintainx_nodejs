@@ -1,6 +1,6 @@
 # MaintainX Backend (`maintainx_nodejs`) — Repo Memory
 
-> **Auto-Update Rule:** Whenever routes, controllers, models, middleware, auth/billing rules, or tests change in this repo, update this `GEMINI.md` before finishing the task. Never commit `.env`.
+> **Auto-Update & Cross-Machine Sync Rule:** Before starting work on any machine (Cloud Shell or Home), run `git pull origin main` and read `## 7. Cross-Machine Handoff` + `## 6. Changelog`. Whenever routes, controllers, models, middleware, auth/billing rules, tests, or any code changes are pushed to `main`, update `## 6. Changelog` and `## 7. Cross-Machine Handoff` in this `GEMINI.md` in the same push so both Cloud Shell and your local machine at home stay 100% in sync. Never commit `.env`.
 
 ## 1. Tech Stack & Entry Point
 - **Runtime / Framework:** Node.js (CommonJS), Express `^5.2.1`, Sequelize `^6.37.7`, PostgreSQL (`pg`, Neon DB in production).
@@ -47,3 +47,13 @@ Run with `node tests/<file>.js` (mocked Sequelize models, no DB required):
 ## 6. Changelog (Recent)
 - **2026-12-05:** Enforced registration-month floor, future-month block, duplicate-month `409`, and `billingMeta` in `billController.js`; relaxed `User.js` & `otpLogin` to authenticate any phone with OTP `0000` (non-`0000` fails); added `test_bill_generation_rules.js`.
 - **2026-12-05 (Super Admin Structure & Parity):** Restricted `/api/flats` create/update/delete (`routes/flats.js`) and `/api/super-admin` onboarding/structure/flat+wing deletion/committee roles (`routes/superAdmin.js`, `superAdminController.js`) strictly to `SUPER_ADMIN` (`requireSuperAdminRole`), added `DELETE /flats/:flatId`, `DELETE /societies/:id/wings/:wingName`, `POST /societies/:id/structure`, plus Super Admin parity endpoints for pending requests, bill generation, expenses, incomes, notices, and rules. Updated `tests/test_super_admin_parity.js`.
+
+## 7. Cross-Machine Handoff (Cloud Shell <-> Home Local Machine)
+- **Last Session:** `2026-12-08` from **Cloud Shell** (travel setup)
+- **Live Hosting:** `https://maintainx-nodejs.onrender.com/api` (Render + Neon PostgreSQL)
+- **What Happened:**
+  - Cloned repo in Cloud Shell, configured GitHub CLI auth (`daas123`), and verified `.env` remains untracked and clean.
+  - No backend code changes were made in this session.
+- **Next / Open Items:**
+  - Ready for backend changes; run offline tests (`node tests/<file>.js`) before pushing to `main`.
+  - Before public launch, replace the temporary `0000` OTP rule in `controllers/authController.js`.
