@@ -109,7 +109,7 @@ const getDashboardData = async (req, res) => {
 
     if (flatId) {
       const pendingBills = await MaintenanceBill.findAll({
-        where: { flatId, status: 'PENDING' },
+        where: { flatId, status: { [Op.in]: ['PENDING', 'OVERDUE'] } },
         order: [['dueDate', 'ASC']],
       });
 
@@ -134,8 +134,8 @@ const getDashboardData = async (req, res) => {
           dueDateBadge = `Due in ${diffDays} days`;
         }
 
-        // Calculate arrears (any pending bill that is past its due date)
-        const overdueBills = pendingBills.filter(b => new Date(b.dueDate) < today);
+        // Calculate arrears (any pending bill that is past its due date or marked overdue)
+        const overdueBills = pendingBills.filter(b => b.status === 'OVERDUE' || new Date(b.dueDate) < today);
         if (overdueBills.length > 0) {
           hasArrears = true;
           const overdueSum = overdueBills.reduce((sum, b) => sum + parseFloat(b.totalAmount), 0);
@@ -145,7 +145,7 @@ const getDashboardData = async (req, res) => {
         const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
         outstandingDetails = pendingBills.map(b => {
           const monthName = monthNames[b.month - 1] + " " + b.year;
-          const isOverdue = new Date(b.dueDate) < today;
+          const isOverdue = b.status === 'OVERDUE' || new Date(b.dueDate) < today;
           return {
             id: b.id,
             month: isOverdue ? monthName : `${monthName} Bill`,

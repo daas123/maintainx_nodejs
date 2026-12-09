@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { Op } = require('sequelize');
 const { Payment, MaintenanceBill, User, Flat } = require('../models');
 const sequelize = require('../config/db');
 const { generateStatutoryBreakdown, numberToWords } = require('./billController');
@@ -79,7 +80,7 @@ const myPayments = async (req, res) => {
 
     // 1. Dynamic Dues Header calculations (match image)
     const pendingBills = await MaintenanceBill.findAll({
-      where: { flatId, status: 'PENDING' },
+      where: { flatId, status: { [Op.in]: ['PENDING', 'OVERDUE'] } },
       order: [['dueDate', 'ASC']],
     });
 
@@ -114,8 +115,8 @@ const myPayments = async (req, res) => {
         dueInDaysText = `Due in ${diffDays} days`;
       }
 
-      // Calculate arrears (any pending bill that is past its due date)
-      const overdueBills = pendingBills.filter(b => new Date(b.dueDate) < today);
+      // Calculate arrears (any pending bill that is past its due date or marked overdue)
+      const overdueBills = pendingBills.filter(b => b.status === 'OVERDUE' || new Date(b.dueDate) < today);
       if (overdueBills.length > 0) {
         hasArrears = true;
         const overdueSum = overdueBills.reduce((sum, b) => sum + parseFloat(b.totalAmount), 0);
@@ -144,7 +145,6 @@ const myPayments = async (req, res) => {
     }
 
     // 4. Construct payment query conditions
-    const { Op } = require('sequelize');
     const whereClause = {
       billId: { [Op.in]: billIds },
       status: 'SUCCESS'
@@ -192,7 +192,7 @@ const myPayments = async (req, res) => {
 
     // Pagination controls
     const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 12;
+    const limit = parseInt(req.query.limit) || 100;
     const offset = (page - 1) * limit;
 
     const { count, rows } = await Payment.findAndCountAll({

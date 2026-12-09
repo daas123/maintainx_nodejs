@@ -417,7 +417,7 @@ const getMyFlats = async (req, res) => {
 
       if (m.flatId) {
         const pendingBills = await MaintenanceBill.findAll({
-          where: { flatId: m.flatId, status: 'PENDING' },
+          where: { flatId: m.flatId, status: { [Op.in]: ['PENDING', 'OVERDUE'] } },
           order: [['dueDate', 'ASC']],
         });
 
@@ -443,8 +443,8 @@ const getMyFlats = async (req, res) => {
           }
 
           // Arrears calculations
-          const overdueBills = pendingBills.filter(b => new Date(b.dueDate) < today);
-          const currentBillList = pendingBills.filter(b => new Date(b.dueDate) >= today);
+          const overdueBills = pendingBills.filter(b => b.status === 'OVERDUE' || new Date(b.dueDate) < today);
+          const currentBillList = pendingBills.filter(b => b.status !== 'OVERDUE' && new Date(b.dueDate) >= today);
           
           if (overdueBills.length > 0) {
             const arrearsSum = overdueBills.reduce((sum, b) => sum + parseFloat(b.totalAmount), 0);
@@ -466,7 +466,7 @@ const getMyFlats = async (req, res) => {
           const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
           outstandingDetails = pendingBills.map(b => {
             const monthName = monthNames[b.month - 1] + " " + b.year;
-            const isOverdue = new Date(b.dueDate) < today;
+            const isOverdue = b.status === 'OVERDUE' || new Date(b.dueDate) < today;
             return {
               id: b.id,
               month: isOverdue ? monthName : `${monthName} Bill`,

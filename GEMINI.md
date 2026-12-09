@@ -45,15 +45,16 @@ Run with `node tests/<file>.js` (mocked Sequelize models, no DB required):
 - Also in `tests/`: `test_expense_editable_rules.js`, `test_flat_uniqueness_and_accounts.js`, `test_flexible_building_architecture.js`, `test_super_admin_api.js`, `e2e_full_verification.js`, `complete_admin_and_user_flow.js`.
 
 ## 6. Changelog (Recent)
+- **2026-12-09:** Included `OVERDUE` bills alongside `PENDING` in `authController.getMyFlats`, `dashboardController`, and `paymentController.myPayments`, and increased default `payments/my` pagination `limit` from `12` to `100` so multi-year (2023–2026) paid receipts and overdue bills return accurately. Generated 2023–2026 historical bills & payment records for `al meena apt` (`society_id = 6`) in Neon PostgreSQL.
 - **2026-12-05:** Enforced registration-month floor, future-month block, duplicate-month `409`, and `billingMeta` in `billController.js`; relaxed `User.js` & `otpLogin` to authenticate any phone with OTP `0000` (non-`0000` fails); added `test_bill_generation_rules.js`.
 - **2026-12-05 (Super Admin Structure & Parity):** Restricted `/api/flats` create/update/delete (`routes/flats.js`) and `/api/super-admin` onboarding/structure/flat+wing deletion/committee roles (`routes/superAdmin.js`, `superAdminController.js`) strictly to `SUPER_ADMIN` (`requireSuperAdminRole`), added `DELETE /flats/:flatId`, `DELETE /societies/:id/wings/:wingName`, `POST /societies/:id/structure`, plus Super Admin parity endpoints for pending requests, bill generation, expenses, incomes, notices, and rules. Updated `tests/test_super_admin_parity.js`.
 
 ## 7. Cross-Machine Handoff (Cloud Shell <-> Home Local Machine)
-- **Last Session:** `2026-12-08` from **Cloud Shell** (travel setup)
+- **Last Session:** `2026-12-09` from **Cloud Shell**
 - **Live Hosting:** `https://maintainx-nodejs.onrender.com/api` (Render + Neon PostgreSQL)
 - **What Happened:**
-  - Cloned repo in Cloud Shell, configured GitHub CLI auth (`daas123`), and verified `.env` remains untracked and clean.
-  - No backend code changes were made in this session.
+  - Updated `authController.js`, `dashboardController.js`, and `paymentController.js` to include `OVERDUE` bills in pending/dues queries and raise `/payments/my` default limit to `100`.
+  - Populated Jan 2023 – Dec 2026 bills & payment receipts across all 57 active flats of `al meena apt` (`society_id = 6`) in Neon PostgreSQL.
 - **Next / Open Items:**
-  - Ready for backend changes; run offline tests (`node tests/<file>.js`) before pushing to `main`.
+  - Verify Render auto-deploy serves `/auth/my-flats` with `OVERDUE` included and `/payments/my` with `limit: 100`.
   - Before public launch, replace the temporary `0000` OTP rule in `controllers/authController.js`.
