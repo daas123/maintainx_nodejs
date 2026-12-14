@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { Op } = require('sequelize');
-const { Society, Flat, User } = require('../models');
+const { Society, Flat, User, UserFlat } = require('../models');
+const { normalizePhone } = require('../services/flatApprovalService');
 
 // ─── Helper to generate a unique 6-digit numeric building code ───────────────
 const generateUniqueBuildingCode = async () => {
@@ -153,4 +154,141 @@ const verifyBuildingCode = async (req, res) => {
   }
 };
 
-module.exports = { createSociety, listSocieties, getSociety, verifyBuildingCode };
+// ─── GET /api/societies/:id/architecture ──────────────────────────────────────
+const getSocietyArchitecture = async (req, res) => {
+  try {
+    const societyId = parseInt(req.params.id, 10);
+    if (Number.isNaN(societyId)) {
+      return res.status(400).json({ success: false, message: 'Invalid society ID.' });
+    }
+
+    const society = await Society.findByPk(societyId, {
+      attributes: ['id', 'name', 'city', 'pincode', 'address', 'buildingCode'],
+    });
+    if (!society) {
+      return res.status(404).json({ success: false, message: 'Building not found.' });
+    }
+
+    const currentUser = await User.findByPk(req.user.userId, {
+      attributes: ['id', 'phone'],
+    });
+    const cleanUserPhone = normalizePhone(currentUser?.phone);
+
+    const flats = await Flat.findAll({
+      where: { societyId: society.id, isActive: true },
+      attributes: [
+        'id',
+        'wing',
+        'flatNumber',
+        'type',
+        'floor',
+        'floorName',
+        'ownerPhone',
+        'residentType',
+        'maxAccounts',
+      ],
+      include: [
+        {
+          model: UserFlat,
+          as: 'flatUsers',
+          attributes: ['id', 'userId', 'status', 'approvalTarget', 'isPrimaryOwner', 'role'],
+        },
+      ],
+      order: [
+        ['wing', 'ASC'],
+        ['floor', 'ASC'],
+        ['flatNumber', 'ASC'],
+      ],
+    });
+
+    const wingsMap = new Map();
+
+    for (const f of flats) {
+      const wingName = f.wing && String(f.wing).trim().length > 0 ? String(f.wing).trim() : 'Main';
+      const floorNum = f.floor !== null && f.floor !== undefined ? Number(f.floor) : 0;
+      const floorLabel =
+        f.floorName && String(f.floorName).trim().length > 0
+          ? String(f.floorName).trim()
+          : floorNum === 0
+            ? 'Ground Floor'
+            : `Floor ${floorNum}`;
+
+      const mappings = f.flatUsers || [];
+      const approvedMappings = mappings.filter((m) => m.status === 'APPROVED');
+      const hasApprovedPrimaryOwner = approvedMappings.some(
+        (m) => m.isPrimaryOwner === true || m.role === 'OWNER'
+      );
+      const cleanOwnerPhone = normalizePhone(f.ownerPhone);
+      const hasOwner = Boolean(cleanOwnerPhone || hasApprovedPrimaryOwner);
+      const ownerPhoneMatched = Boolean(
+        cleanUserPhone && cleanOwnerPhone && cleanUserPhone === cleanOwnerPhone
+      );
+
+      const myMapping = mappings.find((m) => m.userId === req.user.userId) || null;
+      const maxAccounts = f.maxAccounts || 5;
+
+      const unitObj = {
+        id: f.id,
+        flatNumber: f.flatNumber,
+        wing: wingName,
+        floor: f.floor,
+        floorName: floorLabel,
+        type: f.type || 'FLAT',
+        hasOwner,
+        ownerPhoneMatched,
+        residentType: f.residentType || 'OWNER',
+        activeAccountsCount: approvedMappings.length,
+        maxAccounts,
+        isFull: approvedMappings.length >= maxAccounts,
+        userStatus: myMapping ? myMapping.status : null,
+        userApprovalTarget: myMapping ? myMapping.approvalTarget : null,
+      };
+
+      if (!wingsMap.has(wingName)) {
+        wingsMap.set(wingName, new Map());
+      }
+      const floorsMap = wingsMap.get(wingName);
+      const floorKey = `${floorNum}::${floorLabel}`;
+      if (!floorsMap.has(floorKey)) {
+        floorsMap.set(floorKey, {
+          floor: floorNum,
+          floorName: floorLabel,
+          units: [],
+        });
+      }
+      floorsMap.get(floorKey).units.push(unitObj);
+    }
+
+    const wings = Array.from(wingsMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+      .map(([wingName, floorsMap]) => {
+        const floors = Array.from(floorsMap.values())
+          .sort((a, b) => a.floor - b.floor)
+          .map((fl) => ({
+            ...fl,
+            units: fl.units.sort((u1, u2) =>
+              String(u1.flatNumber).localeCompare(String(u2.flatNumber), undefined, { numeric: true })
+            ),
+          }));
+        return {
+          wing: wingName,
+          unitCount: floors.reduce((sum, fl) => sum + fl.units.length, 0),
+          floors,
+        };
+      });
+
+    res.json({
+      success: true,
+      data: {
+        society,
+        totalUnits: flats.length,
+        wings,
+      },
+    });
+  } catch (err) {
+    console.error('getSocietyArchitecture error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+module.exports = { createSociety, listSocieties, getSociety, verifyBuildingCode, getSocietyArchitecture };

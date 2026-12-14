@@ -28,7 +28,12 @@ const isUserPrimaryOwner = ({ user, flat, mapping }) => {
  * 3. Else (no `ownerPhone` prefilled and no approved Primary Owner yet) ->
  *    PENDING with `approvalTarget = 'BUILDING_ADMIN'` (Building Admin approves the first owner).
  */
-const resolveJoinApprovalPolicy = ({ flat, applicantPhone, approvedMappings = [] }) => {
+const resolveJoinApprovalPolicy = ({
+  flat,
+  applicantPhone,
+  approvedMappings = [],
+  preferredApprovalTarget,
+}) => {
   const cleanApplicantPhone = normalizePhone(applicantPhone);
   const cleanFlatOwnerPhone = normalizePhone(flat?.ownerPhone);
 
@@ -52,10 +57,21 @@ const resolveJoinApprovalPolicy = ({ flat, applicantPhone, approvedMappings = []
   );
   const hasFlatOwner = Boolean(cleanFlatOwnerPhone || hasApprovedPrimaryOwner);
 
+  const normalizedPreferred = preferredApprovalTarget
+    ? String(preferredApprovalTarget).trim().toUpperCase()
+    : null;
+
+  let approvalTarget = hasFlatOwner ? 'FLAT_OWNER' : 'BUILDING_ADMIN';
+  if (hasFlatOwner && normalizedPreferred === 'BUILDING_ADMIN') {
+    approvalTarget = 'BUILDING_ADMIN';
+  } else if (hasFlatOwner && normalizedPreferred === 'FLAT_OWNER') {
+    approvalTarget = 'FLAT_OWNER';
+  }
+
   return {
     autoApproved: false,
     status: 'PENDING',
-    approvalTarget: hasFlatOwner ? 'FLAT_OWNER' : 'BUILDING_ADMIN',
+    approvalTarget,
     isPrimaryOwner: false,
     isOwnerPhoneMatch: false,
     hasFlatOwner,

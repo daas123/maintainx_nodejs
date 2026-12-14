@@ -415,7 +415,7 @@ const getMyFlats = async (req, res) => {
         {
           model: Flat,
           as: 'flat',
-          attributes: ['id', 'flatNumber', 'wing', 'floor', 'type', 'isActive', 'committeeRole', 'isBuildingAdmin', 'ownerPhone', 'ownerName'],
+          attributes: ['id', 'flatNumber', 'wing', 'floor', 'floorName', 'type', 'isActive', 'committeeRole', 'isBuildingAdmin', 'ownerPhone', 'ownerName'],
         },
         {
           model: Society,
@@ -521,6 +521,9 @@ const getMyFlats = async (req, res) => {
         flatId: m.flatId,
         flatNo: m.flat ? m.flat.flatNumber : 'N/A',
         wing: m.flat ? m.flat.wing : 'Main',
+        floor: m.flat ? m.flat.floor : null,
+        floorName: m.flat ? m.flat.floorName : null,
+        unitType: m.flat ? (m.flat.type || 'FLAT') : 'FLAT',
         buildingName: m.society ? m.society.name : 'Unknown Building',
         buildingCode: m.society ? m.society.buildingCode : '',
         city: m.society ? m.society.city : '',
@@ -562,23 +565,26 @@ const switchFlat = async (req, res) => {
       return res.status(400).json({ success: false, message: 'flatId is required.' });
     }
 
-    // Verify user owns/is linked to this flat
+    // Verify user has APPROVED access to this flat
     const mapping = await UserFlat.findOne({
-      where: { userId, flatId },
+      where: { userId, flatId, status: 'APPROVED' },
       include: [
         { model: Society, as: 'society', attributes: ['id', 'name', 'city'] },
-        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'committeeRole', 'isBuildingAdmin'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'ownerPhone', 'committeeRole', 'isBuildingAdmin'] },
       ]
     });
 
     if (!mapping) {
-      return res.status(403).json({ success: false, message: 'You do not have access to this flat.' });
+      return res.status(403).json({ success: false, message: 'You do not have approved access to this flat.' });
     }
 
-    // Update active context and role on User based on target flat's Building Admin access
-    const currentUser = await User.findByPk(userId, { attributes: ['id', 'role', 'flatId'] });
+    // Update active context and role on User based on target flat's Building Admin access (primary owner / flat owner only)
+    const currentUser = await User.findByPk(userId, { attributes: ['id', 'role', 'flatId', 'phone'] });
     const updatePayload = { flatId: mapping.flatId, societyId: mapping.societyId };
-    if (mapping.flat?.isBuildingAdmin) {
+    const isOwnerOnTargetFlat =
+      isUserPrimaryOwner({ user: currentUser, flat: mapping.flat, mapping }) ||
+      mapping.role === 'OWNER';
+    if (mapping.flat?.isBuildingAdmin && isOwnerOnTargetFlat) {
       updatePayload.role = 'ADMIN';
     } else if (currentUser?.flatId) {
       // Only demote flat-bound users when switching to a non-admin flat
@@ -620,38 +626,81 @@ const switchFlat = async (req, res) => {
 const addFlat = async (req, res) => {
   try {
     const { userId } = req.user;
-    const { buildingCode, flatNumber, wing, ownerName } = req.body;
+    const {
+      flatId,
+      societyId,
+      buildingCode,
+      flatNumber,
+      wing,
+      preferredApprovalTarget,
+      approvalTarget,
+    } = req.body;
 
-    if (!buildingCode || !flatNumber) {
-      return res.status(400).json({ success: false, message: 'buildingCode and flatNumber are required.' });
+    if (!flatId && ((!buildingCode && !societyId) || !flatNumber)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select a flat from the building architecture (flatId or buildingCode + flatNumber required).',
+      });
     }
 
-    // 1. Verify building code / society
-    const society = await Society.findOne({ where: { buildingCode } });
-    if (!society) {
-      return res.status(404).json({ success: false, message: 'Building with this code not found.' });
-    }
+    let society = null;
+    let flat = null;
 
-    // 2. Find or create the flat in that society (wing-specific)
-    const [flat, created] = await Flat.findOrCreate({
-      where: {
-        societyId: society.id,
-        flatNumber: String(flatNumber),
-        wing: wing || 'Main'
-      },
-      defaults: {
-        isActive: true,
-        floor: 1,
-        type: 'FLAT'
+    if (flatId) {
+      flat = await Flat.findByPk(flatId, {
+        include: [{ model: Society, as: 'society' }],
+      });
+      if (!flat) {
+        return res.status(404).json({
+          success: false,
+          message: 'Selected flat was not found in the building architecture.',
+        });
       }
-    });
+      society = flat.society || (await Society.findByPk(flat.societyId));
+    } else {
+      if (societyId) {
+        society = await Society.findByPk(societyId);
+      } else if (buildingCode) {
+        society = await Society.findOne({ where: { buildingCode: String(buildingCode).trim() } });
+      }
+      if (!society) {
+        return res.status(404).json({ success: false, message: 'Building not found.' });
+      }
 
-    // 3. Verify if already linked
+      const cleanFlatNo = String(flatNumber).trim();
+      const cleanWing = wing && String(wing).trim().length > 0 ? String(wing).trim() : 'Main';
+      flat = await Flat.findOne({
+        where: {
+          societyId: society.id,
+          flatNumber: cleanFlatNo,
+          wing: cleanWing,
+        },
+      });
+      if (!flat) {
+        return res.status(404).json({
+          success: false,
+          message: `Flat ${cleanFlatNo} (Wing ${cleanWing}) does not exist in ${society.name}. Please select an existing flat from the building architecture.`,
+        });
+      }
+    }
+
+    if (!society) {
+      return res.status(404).json({ success: false, message: 'Building not found.' });
+    }
+
+    if (!flat.isActive) {
+      return res.status(400).json({
+        success: false,
+        message: `Flat ${flat.flatNumber} (Wing ${flat.wing}) is currently inactive.`,
+      });
+    }
+
+    // 3. Verify if already linked (allow re-requesting only if previously REJECTED)
     const existingMapping = await UserFlat.findOne({ where: { userId, flatId: flat.id } });
-    if (existingMapping) {
+    if (existingMapping && existingMapping.status !== 'REJECTED') {
       return res.status(409).json({
         success: false,
-        message: `A join request for Flat ${flatNumber} (Wing ${flat.wing}) in ${society.name} is already registered with status: ${existingMapping.status}.`
+        message: `A join request for Flat ${flat.flatNumber} (Wing ${flat.wing}) in ${society.name} is already registered with status: ${existingMapping.status}.`,
       });
     }
 
@@ -664,35 +713,51 @@ const addFlat = async (req, res) => {
     if (approvedMappings.length >= maxAccounts) {
       return res.status(400).json({
         success: false,
-        message: `Flat ${flatNumber} (Wing ${flat.wing}) has reached its maximum accounts limit (${maxAccounts}).`,
+        message: `Flat ${flat.flatNumber} (Wing ${flat.wing}) has reached its maximum accounts limit (${maxAccounts}).`,
       });
     }
 
     const currentUser = await User.findByPk(userId);
+    const chosenTarget = preferredApprovalTarget || approvalTarget;
     const policy = resolveJoinApprovalPolicy({
       flat,
       applicantPhone: currentUser?.phone,
       approvedMappings,
+      preferredApprovalTarget: chosenTarget,
     });
 
+    const applicantDisplayName = currentUser?.name || 'Resident';
     const primaryOwnerName = approvedMappings[0]?.user?.name || flat.ownerName || 'Flat Owner';
     const requestNotes = policy.isOwnerPhoneMatch
       ? 'Auto-approved: Phone matches registered Flat Owner contact.'
       : policy.approvalTarget === 'FLAT_OWNER'
-        ? `Join request on Flat ${flat.flatNumber} (${flat.wing}). Pending Flat Owner approval (${primaryOwnerName}).`
-        : `Join request on Flat ${flat.flatNumber} (${flat.wing}). No flat owner phone registered — pending Building Admin approval.`;
+        ? `Join request by ${applicantDisplayName} for Flat ${flat.flatNumber} (Wing ${flat.wing}). Pending Flat Owner approval (${primaryOwnerName}).`
+        : policy.hasFlatOwner
+          ? `Join request by ${applicantDisplayName} for Flat ${flat.flatNumber} (Wing ${flat.wing}). Applicant requested Building Admin approval.`
+          : `Join request by ${applicantDisplayName} for Flat ${flat.flatNumber} (Wing ${flat.wing}). No flat owner phone registered — pending Building Admin approval.`;
 
-    await UserFlat.create({
-      userId,
-      flatId: flat.id,
-      societyId: society.id,
-      role: policy.isPrimaryOwner ? 'OWNER' : 'RESIDENT',
-      status: policy.status,
-      approvalTarget: policy.approvalTarget,
-      isPrimaryOwner: policy.isPrimaryOwner,
-      notes: requestNotes,
-      approvalDate: policy.autoApproved ? new Date() : null,
-    });
+    if (existingMapping && existingMapping.status === 'REJECTED') {
+      existingMapping.role = policy.isPrimaryOwner ? 'OWNER' : 'RESIDENT';
+      existingMapping.status = policy.status;
+      existingMapping.approvalTarget = policy.approvalTarget;
+      existingMapping.isPrimaryOwner = policy.isPrimaryOwner;
+      existingMapping.notes = requestNotes;
+      existingMapping.approvalDate = policy.autoApproved ? new Date() : null;
+      existingMapping.approvedById = null;
+      await existingMapping.save();
+    } else {
+      await UserFlat.create({
+        userId,
+        flatId: flat.id,
+        societyId: society.id,
+        role: policy.isPrimaryOwner ? 'OWNER' : 'RESIDENT',
+        status: policy.status,
+        approvalTarget: policy.approvalTarget,
+        isPrimaryOwner: policy.isPrimaryOwner,
+        notes: requestNotes,
+        approvalDate: policy.autoApproved ? new Date() : null,
+      });
+    }
 
     if (policy.autoApproved) {
       if (currentUser && !currentUser.flatId) {
@@ -702,33 +767,32 @@ const addFlat = async (req, res) => {
       }
       await flat.update({
         isAppRegistered: true,
-        ownerName: flat.ownerName || ownerName || currentUser?.name || null,
+        ownerName: flat.ownerName || currentUser?.name || null,
       });
-    }
-
-    // 5. Update owner name on User model if provided
-    if (ownerName) {
-      await User.update({ name: ownerName }, { where: { id: userId } });
     }
 
     res.status(201).json({
       success: true,
       message: policy.autoApproved
-        ? `🎉 Flat ${flatNumber} matches registered owner contact! Your account is instantly verified and approved.`
+        ? `🎉 Flat ${flat.flatNumber} (Wing ${flat.wing}) matches registered owner contact! Your account is instantly verified and approved.`
         : policy.approvalTarget === 'FLAT_OWNER'
-          ? `Join request for Flat ${flatNumber} (Wing ${flat.wing}) submitted. Pending approval from the Flat Owner.`
-          : `Join request for Flat ${flatNumber} (Wing ${flat.wing}) submitted. Pending approval from Building Admin (no owner contact registered).`,
+          ? `Join request for Flat ${flat.flatNumber} (Wing ${flat.wing}) submitted as ${applicantDisplayName}. Pending approval from the Flat Owner.`
+          : `Join request for Flat ${flat.flatNumber} (Wing ${flat.wing}) submitted as ${applicantDisplayName}. Pending approval from Building Admin.`,
       data: {
         flatId: flat.id,
         flatNo: flat.flatNumber,
         wing: flat.wing,
+        floor: flat.floor,
+        floorName: flat.floorName,
+        unitType: flat.type || 'FLAT',
         buildingName: society.name,
         buildingCode: society.buildingCode,
         city: society.city,
         approvalStatus: policy.status,
         approvalTarget: policy.approvalTarget,
         isPrimaryOwner: policy.isPrimaryOwner,
-      }
+        applicantName: applicantDisplayName,
+      },
     });
   } catch (err) {
     console.error('AddFlat error:', err);
