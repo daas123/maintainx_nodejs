@@ -1,5 +1,6 @@
 const { Op } = require('sequelize');
 const { Flat, User, UserFlat, MaintenanceBill, Payment } = require('../models');
+const { normalizePhone, syncFlatOwnerPhoneSideEffects } = require('../services/flatApprovalService');
 
 // ─── POST /api/flats ──────────────────────────────────────────────────────────
 const createFlat = async (req, res) => {
@@ -80,6 +81,8 @@ const listFlats = async (req, res) => {
         email: u.user?.email || '',
         role: u.role || 'RESIDENT',
         status: u.status || 'APPROVED',
+        approvalTarget: u.approvalTarget || 'BUILDING_ADMIN',
+        isPrimaryOwner: Boolean(u.isPrimaryOwner),
         notes: u.notes || null,
         joinedAt: u.createdAt || null,
       }));
@@ -231,30 +234,42 @@ const manualRegisterFlat = async (req, res) => {
     });
 
     await flat.update({
-      ownerName: residentName || flat.ownerName,
-      ownerPhone: phone || flat.ownerPhone,
+      ownerName: residentName !== undefined ? (residentName ? String(residentName).trim() : null) : flat.ownerName,
+      ownerPhone: phone !== undefined ? normalizePhone(phone) : flat.ownerPhone,
       residentType: residentType.toUpperCase() === 'TENANT' ? 'TENANT' : 'OWNER',
       registrationNo: cleanRegNo,
       registrationSource: 'ADMIN_MANUAL',
     });
 
     // If a user with this phone already exists, auto-link and approve them!
-    if (phone) {
-      const existingUser = await User.findOne({ where: { phone: String(phone).trim() } });
-      if (existingUser) {
-        await UserFlat.upsert({
-          userId: existingUser.id,
-          flatId: flat.id,
-          societyId,
-          role: residentType.toUpperCase() === 'TENANT' ? 'RESIDENT' : 'OWNER',
-          status: preApprove ? 'APPROVED' : 'PENDING',
+    const cleanPhone = normalizePhone(phone);
+    if (cleanPhone) {
+      const isOwnerRole = residentType.toUpperCase() === 'OWNER';
+      if (isOwnerRole) {
+        await syncFlatOwnerPhoneSideEffects({
+          flat,
+          ownerName: residentName ? String(residentName).trim() : null,
+          ownerPhone: cleanPhone,
         });
-        if (!existingUser.flatId) {
-          existingUser.flatId = flat.id;
-          existingUser.societyId = societyId;
-          await existingUser.save();
+      } else {
+        const existingUser = await User.findOne({ where: { phone: cleanPhone } });
+        if (existingUser) {
+          await UserFlat.upsert({
+            userId: existingUser.id,
+            flatId: flat.id,
+            societyId,
+            role: 'RESIDENT',
+            status: preApprove ? 'APPROVED' : 'PENDING',
+            approvalTarget: 'BUILDING_ADMIN',
+            isPrimaryOwner: false,
+          });
+          if (!existingUser.flatId) {
+            existingUser.flatId = flat.id;
+            existingUser.societyId = societyId;
+            await existingUser.save();
+          }
+          await flat.update({ isAppRegistered: true });
         }
-        await flat.update({ isAppRegistered: true });
       }
     }
 
@@ -296,6 +311,8 @@ const getFlatAccounts = async (req, res) => {
       email: u.user?.email || '',
       role: u.role || 'RESIDENT',
       status: u.status || 'APPROVED',
+      approvalTarget: u.approvalTarget || 'BUILDING_ADMIN',
+      isPrimaryOwner: Boolean(u.isPrimaryOwner),
       notes: u.notes || null,
       joinedAt: u.createdAt || null,
     }));
@@ -307,6 +324,9 @@ const getFlatAccounts = async (req, res) => {
         flatNumber: flat.flatNumber,
         wing: flat.wing,
         floor: flat.floor,
+        ownerName: flat.ownerName || null,
+        ownerPhone: flat.ownerPhone || null,
+        residentType: flat.residentType || 'OWNER',
         maxAccounts: flat.maxAccounts || 5,
         accountsCount: accounts.length,
         activeAccountsCount: accounts.filter(a => a.status === 'APPROVED').length,
@@ -384,6 +404,51 @@ const updateFlatAccountsLimit = async (req, res) => {
   }
 };
 
+// ─── PATCH /api/admin/flats/:id/owner (Building Admin updates owner name/phone) ─
+const updateFlatOwnerDetails = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { ownerName, ownerPhone, residentType } = req.body;
+
+    const flat = await Flat.findByPk(id);
+    if (!flat || flat.societyId !== req.user.societyId) {
+      return res.status(404).json({ success: false, message: 'Flat not found.' });
+    }
+
+    const nextOwnerName = ownerName !== undefined
+      ? (ownerName && String(ownerName).trim() ? String(ownerName).trim() : null)
+      : flat.ownerName;
+    const nextOwnerPhone = ownerPhone !== undefined
+      ? normalizePhone(ownerPhone)
+      : flat.ownerPhone;
+    const nextResidentType = residentType !== undefined
+      ? (String(residentType).toUpperCase() === 'TENANT' ? 'TENANT' : 'OWNER')
+      : flat.residentType;
+
+    await flat.update({
+      ownerName: nextOwnerName,
+      ownerPhone: nextOwnerPhone,
+      residentType: nextResidentType,
+      ...(nextOwnerPhone && { registrationSource: 'ADMIN_MANUAL' }),
+    });
+
+    await syncFlatOwnerPhoneSideEffects({
+      flat,
+      ownerName: nextOwnerName,
+      ownerPhone: nextOwnerPhone,
+    });
+
+    res.json({
+      success: true,
+      message: `Owner details updated for Flat ${flat.flatNumber} (Wing ${flat.wing}).`,
+      data: flat,
+    });
+  } catch (err) {
+    console.error('updateFlatOwnerDetails error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
 module.exports = {
   createFlat,
   listFlats,
@@ -394,4 +459,5 @@ module.exports = {
   getFlatAccounts,
   unlinkFlatAccount,
   updateFlatAccountsLimit,
+  updateFlatOwnerDetails,
 };

@@ -4,7 +4,7 @@ const { generateBills, listBills, updateBillStatus, adjustBill } = require('../c
 const { createExpense, listExpenses, updateExpense, deleteExpense } = require('../controllers/expenseController');
 const { createNotice, deleteNotice } = require('../controllers/noticeController');
 const { createRule, deleteRule } = require('../controllers/ruleController');
-const { listFlats, manualRegisterFlat, getFlatAccounts, unlinkFlatAccount, updateFlatAccountsLimit } = require('../controllers/flatController');
+const { listFlats, manualRegisterFlat, getFlatAccounts, unlinkFlatAccount, updateFlatAccountsLimit, updateFlatOwnerDetails } = require('../controllers/flatController');
 const { createIncome, listIncomes, deleteIncome } = require('../controllers/incomeController');
 const { getAdminCommitteeFlats, updateFlatCommitteeRole, toggleFlatAdminAccess } = require('../controllers/committeeController');
 
@@ -26,6 +26,7 @@ router.post('/flats/manual-register', manualRegisterFlat);
 router.get('/flats/:id/accounts', getFlatAccounts);
 router.delete('/flats/:id/accounts/:userFlatId', unlinkFlatAccount);
 router.patch('/flats/:id/max-accounts', updateFlatAccountsLimit);
+router.patch('/flats/:id/owner', updateFlatOwnerDetails);
 
 // Maintenance billing
 router.get('/bills', listBills);

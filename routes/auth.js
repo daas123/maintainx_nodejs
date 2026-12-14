@@ -10,6 +10,11 @@ const {
   getPendingRequests,
   approveRequest,
   rejectRequest,
+  getFlatPendingRequests,
+  approveFlatMemberRequest,
+  rejectFlatMemberRequest,
+  getMyFlatMembers,
+  unlinkMyFlatMember,
   otpLogin
 } = require('../controllers/authController');
 const { verifyToken } = require('../middleware/auth');
@@ -24,6 +29,13 @@ router.put('/me', verifyToken, updateMe);
 router.get('/my-flats', verifyToken, getMyFlats);
 router.post('/switch-flat/:flatId', verifyToken, switchFlat);
 router.post('/add-flat', verifyToken, addFlat);
+
+// Flat Owner approval & member management routes (for Primary Flat Owners)
+router.get('/flat-pending-requests', verifyToken, getFlatPendingRequests);
+router.post('/flat-requests/:userFlatId/approve', verifyToken, approveFlatMemberRequest);
+router.post('/flat-requests/:userFlatId/reject', verifyToken, rejectFlatMemberRequest);
+router.get('/flat-members/:flatId', verifyToken, getMyFlatMembers);
+router.delete('/flat-members/:flatId/:userFlatId', verifyToken, unlinkMyFlatMember);
 
 // Admin approval endpoints
 router.get('/pending-requests', verifyToken, getPendingRequests);

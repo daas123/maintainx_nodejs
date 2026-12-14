@@ -89,6 +89,15 @@ const start = async () => {
       await sequelize.query('ALTER TABLE expenses ADD COLUMN IF NOT EXISTS is_recurring BOOLEAN DEFAULT FALSE;');
       await sequelize.query('ALTER TABLE incomes ADD COLUMN IF NOT EXISTS is_recurring BOOLEAN DEFAULT FALSE;');
       await sequelize.query('ALTER TABLE maintenance_bills ADD COLUMN IF NOT EXISTS status_history JSONB DEFAULT \'[]\';');
+      await sequelize.query('ALTER TABLE user_flats ADD COLUMN IF NOT EXISTS is_primary_owner BOOLEAN DEFAULT FALSE;');
+      await sequelize.query(`DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'enum_user_flats_approval_target') THEN
+          CREATE TYPE "enum_user_flats_approval_target" AS ENUM ('BUILDING_ADMIN', 'FLAT_OWNER');
+        END IF;
+      END $$;`);
+      await sequelize.query('ALTER TABLE user_flats ADD COLUMN IF NOT EXISTS approval_target "enum_user_flats_approval_target" DEFAULT \'BUILDING_ADMIN\';');
+      // Backfill is_primary_owner for approved users whose phone matches flat.owner_phone
+      await sequelize.query(`UPDATE user_flats uf SET is_primary_owner = TRUE FROM flats f, users u WHERE uf.flat_id = f.id AND uf.user_id = u.id AND uf.status = 'APPROVED' AND f.owner_phone IS NOT NULL AND TRIM(f.owner_phone) <> '' AND TRIM(f.owner_phone) = TRIM(u.phone);`);
       console.log('✅ Database constraints and recurring columns verified successfully.');
     } catch (dbErr) {
       console.log('ℹ️ Database constraint alter note:', dbErr.message);

@@ -23,6 +23,10 @@ const {
   syncFlatAdminUsers,
 } = require('../services/committeeService');
 const {
+  normalizePhone,
+  syncFlatOwnerPhoneSideEffects,
+} = require('../services/flatApprovalService');
+const {
   generateBillsForSociety,
   generateStatutoryBreakdown,
   ensureBreakdownWithFine,
@@ -1013,32 +1017,13 @@ const updateFlat = async (req, res) => {
     await flat.save();
 
     // Side-effects on linked users:
-    // 1. If ownerPhone was provided/updated and an existing User matches this phone, auto-approve them!
-    if (flat.ownerPhone) {
-      const existingUser = await User.findOne({
-        where: { phone: flat.ownerPhone, societyId: flat.societyId },
+    // 1. Sync ownerPhone primary ownership & pending request targets
+    if (ownerPhone !== undefined || ownerName !== undefined) {
+      await syncFlatOwnerPhoneSideEffects({
+        flat,
+        ownerName: flat.ownerName,
+        ownerPhone: flat.ownerPhone,
       });
-      if (existingUser) {
-        const [uf, created] = await UserFlat.findOrCreate({
-          where: { userId: existingUser.id, flatId: flat.id },
-          defaults: {
-            societyId: flat.societyId,
-            role: 'OWNER',
-            status: 'APPROVED',
-            approvalDate: new Date(),
-            notes: 'Auto-approved by Super Admin flat owner registration',
-          },
-        });
-        if (!created && uf.status === 'PENDING') {
-          uf.status = 'APPROVED';
-          uf.approvalDate = new Date();
-          await uf.save();
-        }
-        if (flat.isBuildingAdmin && existingUser.role !== 'ADMIN' && existingUser.role !== 'SUPER_ADMIN') {
-          existingUser.role = 'ADMIN';
-          await existingUser.save();
-        }
-      }
     }
 
     // 2. If isBuildingAdmin was updated, elevate or demote linked users
@@ -1792,8 +1777,17 @@ const approveJoinRequest = async (req, res) => {
     });
     if (!mapping) return res.status(404).json({ success: false, message: 'Join request not found.' });
 
+    const existingPrimary = await UserFlat.findOne({
+      where: { flatId: mapping.flatId, status: 'APPROVED', isPrimaryOwner: true },
+    });
+    const shouldPromotePrimary = !existingPrimary && !normalizePhone(mapping.flat?.ownerPhone);
+
     mapping.status = 'APPROVED';
     mapping.approvalDate = new Date();
+    if (shouldPromotePrimary) {
+      mapping.role = 'OWNER';
+      mapping.isPrimaryOwner = true;
+    }
     await mapping.save();
 
     if (mapping.user && !mapping.user.flatId) {
@@ -1802,7 +1796,24 @@ const approveJoinRequest = async (req, res) => {
         { where: { id: mapping.userId } }
       );
     }
-    await Flat.update({ isAppRegistered: true }, { where: { id: mapping.flatId } });
+    if (shouldPromotePrimary && mapping.flat) {
+      await Flat.update(
+        {
+          isAppRegistered: true,
+          ownerPhone: mapping.flat.ownerPhone || normalizePhone(mapping.user?.phone),
+          ownerName: mapping.flat.ownerName || mapping.user?.name || null,
+        },
+        { where: { id: mapping.flatId } }
+      );
+      if (typeof UserFlat.update === 'function') {
+        await UserFlat.update(
+          { approvalTarget: 'FLAT_OWNER' },
+          { where: { flatId: mapping.flatId, status: 'PENDING' } }
+        );
+      }
+    } else {
+      await Flat.update({ isAppRegistered: true }, { where: { id: mapping.flatId } });
+    }
 
     await recordAuditLog({
       req,

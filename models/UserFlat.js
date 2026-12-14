@@ -32,6 +32,18 @@ const UserFlat = sequelize.define('UserFlat', {
     defaultValue: 'APPROVED',
     allowNull: false,
   },
+  approvalTarget: {
+    type: DataTypes.ENUM('BUILDING_ADMIN', 'FLAT_OWNER'),
+    defaultValue: 'BUILDING_ADMIN',
+    allowNull: false,
+    field: 'approval_target',
+  },
+  isPrimaryOwner: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+    allowNull: false,
+    field: 'is_primary_owner',
+  },
   notes: {
     type: DataTypes.STRING,
     allowNull: true,

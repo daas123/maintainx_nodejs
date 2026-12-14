@@ -42,19 +42,22 @@ Run with `node tests/<file>.js` (mocked Sequelize models, no DB required):
 - `tests/test_resident_flat_validation.js` — `otpLogin` (`0000` for any phone vs `401` non-`0000`) & `register` resident flat guards.
 - `tests/test_committee_roles_and_access.js` — committee roles, Building Admin toggle, `requireAdmin` live check, last-admin guard.
 - `tests/test_super_admin_parity.js` — Super Admin parity & role restrictions.
+- `tests/test_flat_owner_approval_flow.js` — Flat Owner vs Building Admin join-request routing & Building Admin owner update (`PATCH /api/admin/flats/:id/owner`).
 - Also in `tests/`: `test_expense_editable_rules.js`, `test_flat_uniqueness_and_accounts.js`, `test_flexible_building_architecture.js`, `test_super_admin_api.js`, `e2e_full_verification.js`, `complete_admin_and_user_flow.js`.
 
 ## 6. Changelog (Recent)
+- **2026-12-14:** Split multi-user flat join-request approvals (`services/flatApprovalService.js`, `UserFlat.approvalTarget` + `UserFlat.isPrimaryOwner`): flats with a registered `ownerPhone` or approved primary owner auto-approve matching owner phones and route all other requests to `'FLAT_OWNER'` (approved/rejected by the Primary Flat Owner via `/api/auth/flat-pending-requests`, `/api/auth/flat-requests/:userFlatId/approve|reject`, and `/api/auth/flat-members/:flatId`), while Building Admin approvals (`/api/admin/pending-requests`, `/api/admin/requests/:id/approve|reject`) only receive `'BUILDING_ADMIN'` requests for ownerless flats and promote the first approved user to Primary Owner + populate `flat.ownerPhone`. Added `PATCH /api/admin/flats/:id/owner` (`flatController.updateFlatOwnerDetails`) so Building Admins can update `ownerName`, `ownerPhone`, and `residentType`. Added `tests/test_flat_owner_approval_flow.js`.
 - **2026-12-09:** Included `OVERDUE` bills alongside `PENDING` in `authController.getMyFlats`, `dashboardController`, and `paymentController.myPayments`, and increased default `payments/my` pagination `limit` from `12` to `100` so multi-year (2023–2026) paid receipts and overdue bills return accurately. Generated 2023–2026 historical bills & payment records for `al meena apt` (`society_id = 6`) in Neon PostgreSQL.
 - **2026-12-05:** Enforced registration-month floor, future-month block, duplicate-month `409`, and `billingMeta` in `billController.js`; relaxed `User.js` & `otpLogin` to authenticate any phone with OTP `0000` (non-`0000` fails); added `test_bill_generation_rules.js`.
 - **2026-12-05 (Super Admin Structure & Parity):** Restricted `/api/flats` create/update/delete (`routes/flats.js`) and `/api/super-admin` onboarding/structure/flat+wing deletion/committee roles (`routes/superAdmin.js`, `superAdminController.js`) strictly to `SUPER_ADMIN` (`requireSuperAdminRole`), added `DELETE /flats/:flatId`, `DELETE /societies/:id/wings/:wingName`, `POST /societies/:id/structure`, plus Super Admin parity endpoints for pending requests, bill generation, expenses, incomes, notices, and rules. Updated `tests/test_super_admin_parity.js`.
 
 ## 7. Cross-Machine Handoff (Cloud Shell <-> Home Local Machine)
-- **Last Session:** `2026-12-09` from **Cloud Shell**
+- **Last Session:** `2026-12-14` from **Cloud Shell**
 - **Live Hosting:** `https://maintainx-nodejs.onrender.com/api` (Render + Neon PostgreSQL)
 - **What Happened:**
-  - Updated `authController.js`, `dashboardController.js`, and `paymentController.js` to include `OVERDUE` bills in pending/dues queries and raise `/payments/my` default limit to `100`.
-  - Populated Jan 2023 – Dec 2026 bills & payment receipts across all 57 active flats of `al meena apt` (`society_id = 6`) in Neon PostgreSQL.
+  - Implemented Flat Owner approval routing (`services/flatApprovalService.js`, `UserFlat` `approvalTarget`/`isPrimaryOwner`, owner member endpoints in `authController.js`, and owner-only vs ownerless admin queue isolation) + Building Admin `PATCH /api/admin/flats/:id/owner` (`flatController.updateFlatOwnerDetails`).
+  - Added startup DDL + backfill in `index.js` for `user_flats.is_primary_owner` and `user_flats.approval_target`.
 - **Next / Open Items:**
-  - Verify Render auto-deploy serves `/auth/my-flats` with `OVERDUE` included and `/payments/my` with `limit: 100`.
+  - Confirm `tests/test_flat_owner_approval_flow.js` runs in an environment with `node_modules` installed (`npm install` not present in Cloud Shell container).
+  - Verify Render deploy exposes `/api/auth/flat-pending-requests` and `/api/admin/flats/:id/owner`.
   - Before public launch, replace the temporary `0000` OTP rule in `controllers/authController.js`.

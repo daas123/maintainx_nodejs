@@ -2,6 +2,11 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { Op } = require('sequelize');
 const { User, Society, Flat, UserFlat, MaintenanceBill } = require('../models');
+const {
+  normalizePhone,
+  isUserPrimaryOwner,
+  resolveJoinApprovalPolicy,
+} = require('../services/flatApprovalService');
 
 // ─── Helper ───────────────────────────────────────────────────────────────────
 const generateToken = (user) =>
@@ -127,18 +132,21 @@ const register = async (req, res) => {
         });
       }
 
-      // Determine approval requirement:
-      // If flat has pre-registered owner phone matching the applicant's mobile number, auto-approve immediately!
-      const cleanPhone = phone ? String(phone).trim() : null;
-      const isOwnerPhoneMatch = Boolean(
-        cleanPhone && flat.ownerPhone && cleanPhone === String(flat.ownerPhone).trim()
-      );
-      const isManualPreApproved = isOwnerPhoneMatch || flat.registrationSource === 'ADMIN_MANUAL';
+      // Determine approval requirement via flat ownership policy:
+      // - Prefilled ownerPhone match -> Auto-approved as Primary Owner
+      // - Flat already has ownerPhone or approved Primary Owner -> Pending for FLAT_OWNER
+      // - Flat has no ownerPhone & no approved Primary Owner -> Pending for BUILDING_ADMIN
+      const cleanPhone = normalizePhone(phone);
+      const policy = resolveJoinApprovalPolicy({
+        flat,
+        applicantPhone: cleanPhone,
+        approvedMappings: existingApprovedUsers,
+      });
 
-      const requiresAdminApproval = isOwnerPhoneMatch ? false : (existingApprovedUsers.length > 0 && !isManualPreApproved);
+      const requiresApproval = !policy.autoApproved;
 
-      // Auto-elevate to ADMIN if flat has building admin clearance
-      const finalRole = (flat.isBuildingAdmin && isOwnerPhoneMatch) ? 'ADMIN' : normalizedRole;
+      // Auto-elevate to ADMIN if flat has building admin clearance and phone matches ownerPhone
+      const finalRole = (flat.isBuildingAdmin && policy.isOwnerPhoneMatch) ? 'ADMIN' : normalizedRole;
 
       flatId = flat.id;
 
@@ -150,35 +158,37 @@ const register = async (req, res) => {
         phone: phone || null,
         role: finalRole,
         societyId: resolvedSocietyId,
-        // If requires approval, flatId is null until admin approves
-        flatId: requiresAdminApproval ? null : flatId,
+        // If requires approval, flatId is null until approved
+        flatId: requiresApproval ? null : flatId,
       });
 
       const existingResidentName = existingApprovedUsers[0]?.user?.name || flat.ownerName || 'Existing Resident';
-      const requestNotes = requiresAdminApproval
-        ? `Additional resident account request on Flat ${cleanFlatNo} (${cleanWing}). Flat already occupied by ${existingResidentName}.`
-        : (isOwnerPhoneMatch
-            ? `Pre-approved without admin intervention (Mobile matched registered flat owner).`
-            : (isManualPreApproved ? `Pre-approved by Admin manual registration.` : `Primary registered resident for Flat ${cleanFlatNo}.`));
+      const requestNotes = policy.isOwnerPhoneMatch
+        ? 'Pre-approved without admin intervention (Mobile matched registered flat owner).'
+        : policy.approvalTarget === 'FLAT_OWNER'
+          ? `Additional resident account request on Flat ${cleanFlatNo} (${cleanWing}). Pending Flat Owner approval (${existingResidentName}).`
+          : `Primary resident request for Flat ${cleanFlatNo} (${cleanWing}). No owner mobile prefilled — pending Building Admin approval.`;
 
       await UserFlat.create({
         userId: user.id,
         flatId: flatId,
         societyId: resolvedSocietyId,
         role: finalRole === 'ADMIN' ? 'OWNER' : finalRole,
-        status: requiresAdminApproval ? 'PENDING' : 'APPROVED',
+        status: policy.status,
+        approvalTarget: policy.approvalTarget,
+        isPrimaryOwner: policy.isPrimaryOwner,
         notes: requestNotes,
-        approvalDate: requiresAdminApproval ? null : new Date(),
+        approvalDate: policy.autoApproved ? new Date() : null,
       });
 
-      // If primary resident or auto-approved owner, mark flat as app registered
-      if (!requiresAdminApproval) {
+      // If auto-approved owner, mark flat as app registered
+      if (policy.autoApproved) {
         await flat.update({
           ownerName: flat.ownerName || name,
-          ownerPhone: flat.ownerPhone || (phone || null),
+          ownerPhone: flat.ownerPhone || cleanPhone,
           isAppRegistered: true,
           residentType: finalRole === 'TENANT' ? 'TENANT' : 'OWNER',
-          registrationSource: isManualPreApproved ? 'ADMIN_MANUAL' : 'APP_SELF',
+          registrationSource: 'APP_SELF',
         });
       }
 
@@ -186,16 +196,25 @@ const register = async (req, res) => {
       delete safeUser.password;
       const token = generateToken(safeUser);
 
-      if (requiresAdminApproval) {
+      if (requiresApproval) {
+        const approverLabel = policy.approvalTarget === 'FLAT_OWNER'
+          ? 'Flat Owner'
+          : 'Building Admin';
+        const detailMsg = policy.approvalTarget === 'FLAT_OWNER'
+          ? `Flat ${cleanFlatNo} (${cleanWing}) already has a registered owner (${existingResidentName}). Your join request has been sent to the Flat Owner for approval.`
+          : `No flat owner mobile is pre-registered for Flat ${cleanFlatNo} (${cleanWing}). Your request has been sent to the Building Admin for approval.`;
         return res.status(201).json({
           success: true,
           requiresApproval: true,
           approvalStatus: 'PENDING',
-          message: `Flat ${cleanFlatNo} (${cleanWing}) is already registered by ${existingResidentName}. Since an active resident is already attached, your account requires Admin approval before you can access this flat.`,
+          approvalTarget: policy.approvalTarget,
+          approverLabel,
+          message: detailMsg,
           data: {
             user: safeUser,
             token,
             approvalStatus: 'PENDING',
+            approvalTarget: policy.approvalTarget,
             flatNumber: cleanFlatNo,
             wing: cleanWing,
             existingResidentName,
@@ -279,13 +298,16 @@ const login = async (req, res) => {
             societyId: mf.societyId,
             role: 'OWNER',
             status: 'APPROVED',
+            approvalTarget: 'BUILDING_ADMIN',
+            isPrimaryOwner: true,
             approvalDate: new Date(),
             notes: 'Auto-approved: Phone matches pre-registered flat owner mobile number.',
           },
         });
-        if (!created && mapping.status === 'PENDING') {
+        if (!created && (mapping.status === 'PENDING' || !mapping.isPrimaryOwner)) {
           mapping.status = 'APPROVED';
-          mapping.approvalDate = new Date();
+          mapping.isPrimaryOwner = true;
+          mapping.approvalDate = mapping.approvalDate || new Date();
           await mapping.save();
         }
         if (mf.isBuildingAdmin && user.role !== 'ADMIN') {
@@ -393,7 +415,7 @@ const getMyFlats = async (req, res) => {
         {
           model: Flat,
           as: 'flat',
-          attributes: ['id', 'flatNumber', 'wing', 'floor', 'type', 'isActive', 'committeeRole', 'isBuildingAdmin'],
+          attributes: ['id', 'flatNumber', 'wing', 'floor', 'type', 'isActive', 'committeeRole', 'isBuildingAdmin', 'ownerPhone', 'ownerName'],
         },
         {
           model: Society,
@@ -478,9 +500,27 @@ const getMyFlats = async (req, res) => {
         }
       }
 
+      const isPrimaryOwner = isUserPrimaryOwner({
+        user: currentUser,
+        flat: m.flat,
+        mapping: m,
+      });
+
+      let pendingMemberRequestsCount = 0;
+      if (isPrimaryOwner && m.flatId) {
+        pendingMemberRequestsCount = await UserFlat.count({
+          where: {
+            flatId: m.flatId,
+            status: 'PENDING',
+            approvalTarget: 'FLAT_OWNER',
+          },
+        });
+      }
+
       formattedFlats.push({
         flatId: m.flatId,
         flatNo: m.flat ? m.flat.flatNumber : 'N/A',
+        wing: m.flat ? m.flat.wing : 'Main',
         buildingName: m.society ? m.society.name : 'Unknown Building',
         buildingCode: m.society ? m.society.buildingCode : '',
         city: m.society ? m.society.city : '',
@@ -489,6 +529,11 @@ const getMyFlats = async (req, res) => {
         dueDateText,
         status,
         approvalStatus: m.status,
+        approvalTarget: m.approvalTarget || 'BUILDING_ADMIN',
+        isPrimaryOwner,
+        pendingMemberRequestsCount,
+        ownerPhone: m.flat?.ownerPhone || null,
+        ownerName: m.flat?.ownerName || null,
         currentDues,
         arrears,
         arrearsMonth,
@@ -610,27 +655,55 @@ const addFlat = async (req, res) => {
       });
     }
 
-    // 4. Check if flat was pre-registered / whitelisted by admin
+    // 4. Enforce maxAccounts & resolve approval target (FLAT_OWNER vs BUILDING_ADMIN)
+    const approvedMappings = await UserFlat.findAll({
+      where: { flatId: flat.id, status: 'APPROVED' },
+      include: [{ model: User, as: 'user', attributes: ['id', 'name', 'phone'] }],
+    });
+    const maxAccounts = flat.maxAccounts || 5;
+    if (approvedMappings.length >= maxAccounts) {
+      return res.status(400).json({
+        success: false,
+        message: `Flat ${flatNumber} (Wing ${flat.wing}) has reached its maximum accounts limit (${maxAccounts}).`,
+      });
+    }
+
     const currentUser = await User.findByPk(userId);
-    const isPreApproved = (flat.ownerPhone && currentUser?.phone && flat.ownerPhone === currentUser.phone) ||
-                          (flat.registrationSource === 'ADMIN_MANUAL');
-    const initialStatus = isPreApproved ? 'APPROVED' : 'PENDING';
+    const policy = resolveJoinApprovalPolicy({
+      flat,
+      applicantPhone: currentUser?.phone,
+      approvedMappings,
+    });
+
+    const primaryOwnerName = approvedMappings[0]?.user?.name || flat.ownerName || 'Flat Owner';
+    const requestNotes = policy.isOwnerPhoneMatch
+      ? 'Auto-approved: Phone matches registered Flat Owner contact.'
+      : policy.approvalTarget === 'FLAT_OWNER'
+        ? `Join request on Flat ${flat.flatNumber} (${flat.wing}). Pending Flat Owner approval (${primaryOwnerName}).`
+        : `Join request on Flat ${flat.flatNumber} (${flat.wing}). No flat owner phone registered — pending Building Admin approval.`;
 
     await UserFlat.create({
       userId,
       flatId: flat.id,
       societyId: society.id,
-      role: flat.residentType === 'TENANT' ? 'RESIDENT' : 'OWNER',
-      status: initialStatus
+      role: policy.isPrimaryOwner ? 'OWNER' : 'RESIDENT',
+      status: policy.status,
+      approvalTarget: policy.approvalTarget,
+      isPrimaryOwner: policy.isPrimaryOwner,
+      notes: requestNotes,
+      approvalDate: policy.autoApproved ? new Date() : null,
     });
 
-    if (isPreApproved) {
+    if (policy.autoApproved) {
       if (currentUser && !currentUser.flatId) {
         currentUser.flatId = flat.id;
         currentUser.societyId = society.id;
         await currentUser.save();
       }
-      await flat.update({ isAppRegistered: true });
+      await flat.update({
+        isAppRegistered: true,
+        ownerName: flat.ownerName || ownerName || currentUser?.name || null,
+      });
     }
 
     // 5. Update owner name on User model if provided
@@ -640,9 +713,11 @@ const addFlat = async (req, res) => {
 
     res.status(201).json({
       success: true,
-      message: isPreApproved
-          ? `🎉 Flat ${flatNumber} matches admin pre-registration record! Your account is instantly verified and approved.`
-          : `Join request for Flat ${flatNumber} (Wing ${flat.wing}) in ${society.name} submitted successfully. Approval is pending from the committee head.`,
+      message: policy.autoApproved
+        ? `🎉 Flat ${flatNumber} matches registered owner contact! Your account is instantly verified and approved.`
+        : policy.approvalTarget === 'FLAT_OWNER'
+          ? `Join request for Flat ${flatNumber} (Wing ${flat.wing}) submitted. Pending approval from the Flat Owner.`
+          : `Join request for Flat ${flatNumber} (Wing ${flat.wing}) submitted. Pending approval from Building Admin (no owner contact registered).`,
       data: {
         flatId: flat.id,
         flatNo: flat.flatNumber,
@@ -650,7 +725,9 @@ const addFlat = async (req, res) => {
         buildingName: society.name,
         buildingCode: society.buildingCode,
         city: society.city,
-        approvalStatus: initialStatus
+        approvalStatus: policy.status,
+        approvalTarget: policy.approvalTarget,
+        isPrimaryOwner: policy.isPrimaryOwner,
       }
     });
   } catch (err) {
@@ -667,8 +744,13 @@ const getPendingRequests = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Only admins can view pending requests.' });
     }
 
+    // Building Admin ONLY sees requests for flats without a registered Flat Owner (approvalTarget = BUILDING_ADMIN)
     const pending = await UserFlat.findAll({
-      where: { societyId, status: 'PENDING' },
+      where: {
+        societyId,
+        status: 'PENDING',
+        approvalTarget: 'BUILDING_ADMIN',
+      },
       include: [
         { model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone'] },
         { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'wing', 'ownerName', 'ownerPhone', 'maxAccounts'] },
@@ -717,9 +799,27 @@ const approveRequest = async (req, res) => {
       return res.status(403).json({ success: false, message: 'You do not have access to approve this request.' });
     }
 
+    if (mapping.approvalTarget && mapping.approvalTarget !== 'BUILDING_ADMIN') {
+      return res.status(403).json({
+        success: false,
+        message: 'This request must be approved by the Flat Owner, not Building Admin.',
+      });
+    }
+
+    // If flat has no primary owner yet, promote this admin-approved user to Primary Flat Owner
+    const flat = await Flat.findByPk(mapping.flatId);
+    const existingPrimary = await UserFlat.findOne({
+      where: { flatId: mapping.flatId, status: 'APPROVED', isPrimaryOwner: true },
+    });
+    const shouldPromotePrimary = !existingPrimary && !normalizePhone(flat?.ownerPhone);
+
     mapping.status = 'APPROVED';
     mapping.approvalDate = new Date();
     mapping.approvedById = req.user.userId;
+    if (shouldPromotePrimary) {
+      mapping.role = 'OWNER';
+      mapping.isPrimaryOwner = true;
+    }
     await mapping.save();
 
     // Set User's active flatId/societyId if they don't have one active yet
@@ -728,6 +828,20 @@ const approveRequest = async (req, res) => {
       user.flatId = mapping.flatId;
       user.societyId = mapping.societyId;
       await user.save();
+    }
+
+    if (flat && shouldPromotePrimary) {
+      await flat.update({
+        ownerPhone: flat.ownerPhone || normalizePhone(user?.phone),
+        ownerName: flat.ownerName || user?.name || null,
+        isAppRegistered: true,
+      });
+      if (typeof UserFlat.update === 'function') {
+        await UserFlat.update(
+          { approvalTarget: 'FLAT_OWNER' },
+          { where: { flatId: mapping.flatId, status: 'PENDING' } }
+        );
+      }
     }
 
     res.json({ success: true, message: 'Request approved successfully.' });
@@ -754,12 +868,248 @@ const rejectRequest = async (req, res) => {
       return res.status(403).json({ success: false, message: 'You do not have access to reject this request.' });
     }
 
+    if (mapping.approvalTarget && mapping.approvalTarget !== 'BUILDING_ADMIN') {
+      return res.status(403).json({
+        success: false,
+        message: 'This request must be handled by the Flat Owner, not Building Admin.',
+      });
+    }
+
     mapping.status = 'REJECTED';
     await mapping.save();
 
     res.json({ success: true, message: 'Request rejected successfully.' });
   } catch (err) {
     console.error('rejectRequest error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+// ─── FLAT OWNER APPROVAL & MEMBER MANAGEMENT ENDPOINTS ────────────────────────
+const _getOwnedFlatMappings = async (userId) => {
+  const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone'] });
+  if (!user) return { user: null, ownedMappings: [] };
+
+  const approvedMappings = await UserFlat.findAll({
+    where: { userId, status: 'APPROVED' },
+    include: [{ model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'wing', 'ownerPhone', 'ownerName', 'maxAccounts'] }],
+  });
+
+  const ownedMappings = approvedMappings.filter((m) =>
+    isUserPrimaryOwner({ user, flat: m.flat, mapping: m })
+  );
+  return { user, ownedMappings };
+};
+
+const getFlatPendingRequests = async (req, res) => {
+  try {
+    const { userId } = req.user;
+    const { ownedMappings } = await _getOwnedFlatMappings(userId);
+    const ownedFlatIds = ownedMappings.map((m) => m.flatId).filter(Boolean);
+
+    if (ownedFlatIds.length === 0) {
+      return res.json({ success: true, count: 0, data: [] });
+    }
+
+    const pending = await UserFlat.findAll({
+      where: {
+        flatId: { [Op.in]: ownedFlatIds },
+        status: 'PENDING',
+        approvalTarget: 'FLAT_OWNER',
+      },
+      include: [
+        { model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'wing', 'ownerName', 'ownerPhone', 'maxAccounts'] },
+      ],
+      order: [['createdAt', 'DESC']],
+    });
+
+    res.json({ success: true, count: pending.length, data: pending });
+  } catch (err) {
+    console.error('getFlatPendingRequests error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+const approveFlatMemberRequest = async (req, res) => {
+  try {
+    const { userId } = req.user;
+    const { userFlatId } = req.params;
+
+    const mapping = await UserFlat.findByPk(userFlatId, {
+      include: [{ model: Flat, as: 'flat' }],
+    });
+    if (!mapping) {
+      return res.status(404).json({ success: false, message: 'Join request not found.' });
+    }
+
+    const caller = await User.findByPk(userId, { attributes: ['id', 'phone'] });
+    const callerMapping = await UserFlat.findOne({
+      where: { userId, flatId: mapping.flatId, status: 'APPROVED' },
+    });
+
+    if (!isUserPrimaryOwner({ user: caller, flat: mapping.flat, mapping: callerMapping })) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only the Primary Flat Owner can approve join requests for this flat.',
+      });
+    }
+
+    const approvedCount = await UserFlat.count({
+      where: { flatId: mapping.flatId, status: 'APPROVED' },
+    });
+    const maxAccounts = mapping.flat?.maxAccounts || 5;
+    if (approvedCount >= maxAccounts) {
+      return res.status(400).json({
+        success: false,
+        message: `Flat has reached its maximum accounts limit (${maxAccounts}).`,
+      });
+    }
+
+    mapping.status = 'APPROVED';
+    mapping.approvalDate = new Date();
+    mapping.approvedById = userId;
+    mapping.isPrimaryOwner = false;
+    await mapping.save();
+
+    const applicant = await User.findByPk(mapping.userId);
+    if (applicant && !applicant.flatId) {
+      applicant.flatId = mapping.flatId;
+      applicant.societyId = mapping.societyId;
+      await applicant.save();
+    }
+
+    res.json({ success: true, message: 'Flat member request approved successfully.' });
+  } catch (err) {
+    console.error('approveFlatMemberRequest error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+const rejectFlatMemberRequest = async (req, res) => {
+  try {
+    const { userId } = req.user;
+    const { userFlatId } = req.params;
+
+    const mapping = await UserFlat.findByPk(userFlatId, {
+      include: [{ model: Flat, as: 'flat' }],
+    });
+    if (!mapping) {
+      return res.status(404).json({ success: false, message: 'Join request not found.' });
+    }
+
+    const caller = await User.findByPk(userId, { attributes: ['id', 'phone'] });
+    const callerMapping = await UserFlat.findOne({
+      where: { userId, flatId: mapping.flatId, status: 'APPROVED' },
+    });
+
+    if (!isUserPrimaryOwner({ user: caller, flat: mapping.flat, mapping: callerMapping })) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only the Primary Flat Owner can reject join requests for this flat.',
+      });
+    }
+
+    mapping.status = 'REJECTED';
+    await mapping.save();
+
+    res.json({ success: true, message: 'Flat member request rejected.' });
+  } catch (err) {
+    console.error('rejectFlatMemberRequest error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+const getMyFlatMembers = async (req, res) => {
+  try {
+    const { userId } = req.user;
+    const { flatId } = req.params;
+
+    const caller = await User.findByPk(userId, { attributes: ['id', 'phone'] });
+    const callerMapping = await UserFlat.findOne({
+      where: { userId, flatId, status: 'APPROVED' },
+      include: [{ model: Flat, as: 'flat' }],
+    });
+    if (!callerMapping) {
+      return res.status(403).json({ success: false, message: 'You do not have access to this flat.' });
+    }
+
+    const isOwner = isUserPrimaryOwner({ user: caller, flat: callerMapping.flat, mapping: callerMapping });
+    const members = await UserFlat.findAll({
+      where: { flatId },
+      include: [{ model: User, as: 'user', attributes: ['id', 'name', 'phone', 'email'] }],
+      order: [['createdAt', 'ASC']],
+    });
+
+    const formatted = members.map((m) => ({
+      userFlatId: m.id,
+      userId: m.userId,
+      name: m.user?.name || 'Resident',
+      phone: m.user?.phone || '',
+      email: m.user?.email || '',
+      role: m.role,
+      status: m.status,
+      approvalTarget: m.approvalTarget,
+      isPrimaryOwner: isUserPrimaryOwner({ user: m.user, flat: callerMapping.flat, mapping: m }),
+      notes: m.notes || '',
+      joinedAt: m.createdAt,
+    }));
+
+    res.json({
+      success: true,
+      isPrimaryOwner: isOwner,
+      maxAccounts: callerMapping.flat?.maxAccounts || 5,
+      data: formatted,
+    });
+  } catch (err) {
+    console.error('getMyFlatMembers error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+const unlinkMyFlatMember = async (req, res) => {
+  try {
+    const { userId } = req.user;
+    const { flatId, userFlatId } = req.params;
+
+    const caller = await User.findByPk(userId, { attributes: ['id', 'phone'] });
+    const callerMapping = await UserFlat.findOne({
+      where: { userId, flatId, status: 'APPROVED' },
+      include: [{ model: Flat, as: 'flat' }],
+    });
+    if (!isUserPrimaryOwner({ user: caller, flat: callerMapping?.flat, mapping: callerMapping })) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only the Primary Flat Owner can remove members from this flat.',
+      });
+    }
+
+    const target = await UserFlat.findOne({
+      where: { id: userFlatId, flatId },
+      include: [{ model: User, as: 'user', attributes: ['id', 'name', 'phone', 'flatId'] }],
+    });
+    if (!target) {
+      return res.status(404).json({ success: false, message: 'Member not found on this flat.' });
+    }
+    if (target.userId === userId || target.isPrimaryOwner) {
+      return res.status(400).json({ success: false, message: 'Cannot remove the Primary Flat Owner.' });
+    }
+
+    const targetUserId = target.userId;
+    const targetName = target.user?.name || 'Member';
+    await target.destroy();
+
+    if (target.user && target.user.flatId === flatId) {
+      const remaining = await UserFlat.findOne({ where: { userId: targetUserId, status: 'APPROVED' } });
+      await User.update(
+        { flatId: remaining ? remaining.flatId : null },
+        { where: { id: targetUserId } }
+      );
+    }
+
+    res.json({ success: true, message: `${targetName} removed from this flat.` });
+  } catch (err) {
+    console.error('unlinkMyFlatMember error:', err);
     res.status(500).json({ success: false, message: 'Internal server error.' });
   }
 };
@@ -824,13 +1174,16 @@ const otpLogin = async (req, res) => {
             societyId: mf.societyId,
             role: 'OWNER',
             status: 'APPROVED',
+            approvalTarget: 'BUILDING_ADMIN',
+            isPrimaryOwner: true,
             approvalDate: new Date(),
             notes: 'Auto-approved: Mobile matches pre-registered flat owner phone.',
           },
         });
-        if (!created && mapping.status === 'PENDING') {
+        if (!created && (mapping.status === 'PENDING' || !mapping.isPrimaryOwner)) {
           mapping.status = 'APPROVED';
-          mapping.approvalDate = new Date();
+          mapping.isPrimaryOwner = true;
+          mapping.approvalDate = mapping.approvalDate || new Date();
           await mapping.save();
         }
         if (mf.isBuildingAdmin && user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN') {
@@ -868,6 +1221,8 @@ const otpLogin = async (req, res) => {
             societyId: pf.societyId,
             role: 'OWNER',
             status: 'APPROVED',
+            approvalTarget: 'BUILDING_ADMIN',
+            isPrimaryOwner: true,
             approvalDate: new Date(),
             notes: 'Auto-approved: Phone matches pre-registered flat owner phone.',
           });
@@ -936,12 +1291,15 @@ const otpLogin = async (req, res) => {
             });
           }
 
-          const isOwnerPhoneMatch = Boolean(
-            flat.ownerPhone && phone && String(flat.ownerPhone).trim() === phone
-          );
-          const isPreApproved = isOwnerPhoneMatch || flat.registrationSource === 'ADMIN_MANUAL';
-          const initialStatus = isPreApproved ? 'APPROVED' : 'PENDING';
-          const userRole = (flat.isBuildingAdmin && isOwnerPhoneMatch) ? 'ADMIN' : 'OWNER';
+          const existingApproved = await UserFlat.findAll({
+            where: { flatId: flat.id, status: 'APPROVED' },
+          });
+          const policy = resolveJoinApprovalPolicy({
+            flat,
+            applicantPhone: phone,
+            approvedMappings: existingApproved,
+          });
+          const userRole = (flat.isBuildingAdmin && policy.isOwnerPhoneMatch) ? 'ADMIN' : 'OWNER';
 
           const hashedPassword = await bcrypt.hash('password123', 12);
           const suffix = phone.slice(-4);
@@ -954,28 +1312,34 @@ const otpLogin = async (req, res) => {
             phone,
             role: userRole,
             societyId: society.id,
-            flatId: isPreApproved ? flat.id : null,
+            flatId: policy.autoApproved ? flat.id : null,
           });
 
           await UserFlat.create({
             userId: user.id,
             flatId: flat.id,
             societyId: society.id,
-            role: userRole === 'ADMIN' ? 'OWNER' : userRole,
-            status: initialStatus,
-            approvalDate: isPreApproved ? new Date() : null,
-            notes: isPreApproved
+            role: policy.isPrimaryOwner ? 'OWNER' : 'RESIDENT',
+            status: policy.status,
+            approvalTarget: policy.approvalTarget,
+            isPrimaryOwner: policy.isPrimaryOwner,
+            approvalDate: policy.autoApproved ? new Date() : null,
+            notes: policy.isOwnerPhoneMatch
               ? 'Auto-approved: Mobile matches pre-registered flat owner phone.'
-              : 'Resident registration via OTP (pending building approval)',
+              : policy.approvalTarget === 'FLAT_OWNER'
+                ? 'Resident registration via OTP (pending Flat Owner approval)'
+                : 'Resident registration via OTP (pending Building Admin approval)',
           });
 
-          if (isPreApproved) {
+          if (policy.autoApproved) {
             await flat.update({ isAppRegistered: true });
           }
 
-          message = isPreApproved
+          message = policy.autoApproved
             ? `Account verified and linked to Flat ${flat.flatNumber} without admin approval (Owner Mobile Match).`
-            : `Resident account created and linked to Flat ${flat.flatNumber} in ${society.name}.`;
+            : policy.approvalTarget === 'FLAT_OWNER'
+              ? `Account created. Join request for Flat ${flat.flatNumber} is pending approval from the Flat Owner.`
+              : `Account created. Join request for Flat ${flat.flatNumber} is pending approval from the Building Admin.`;
         }
       }
     }
@@ -1002,5 +1366,10 @@ module.exports = {
   getPendingRequests,
   approveRequest,
   rejectRequest,
+  getFlatPendingRequests,
+  approveFlatMemberRequest,
+  rejectFlatMemberRequest,
+  getMyFlatMembers,
+  unlinkMyFlatMember,
   otpLogin
 };
