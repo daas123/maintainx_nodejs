@@ -263,8 +263,7 @@ const listExpenses = async (req, res) => {
       }
 
       const formattedDate = new Date(e.createdAt).toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
-      const isItemCurrentMonth = e.month === currentMonth && e.year === currentYear;
-      const isItemEditable = isItemCurrentMonth && !isPeriodBilled;
+      const isItemEditable = true;
       
       return {
         id: e.id,
@@ -292,7 +291,7 @@ const listExpenses = async (req, res) => {
         breakdown,
         isBilled: isPeriodBilled,
         isCurrentMonth: isCurrentPeriod,
-        isEditable: isCurrentPeriod && !isPeriodBilled,
+        isEditable: true,
       },
       availableMonths,
       availableYears: uniqueYears.length > 0 ? uniqueYears : [new Date().getFullYear()],
@@ -364,40 +363,11 @@ const getSummary = async (req, res) => {
 const updateExpense = async (req, res) => {
   try {
     const expense = await Expense.findByPk(req.params.id);
-    if (!expense || expense.societyId !== req.user.societyId) {
+    if (!expense || parseInt(expense.societyId, 10) !== parseInt(req.user.societyId, 10)) {
       return res.status(404).json({ success: false, message: 'Expense not found.' });
     }
 
-    const now = new Date();
-    const currentMonth = now.getMonth() + 1;
-    const currentYear = now.getFullYear();
-
-    // STRICT RULE: Expenses are editable for the current month only (unbilled expenses of month)
-    if (expense.month !== currentMonth || expense.year !== currentYear) {
-      return res.status(403).json({
-        success: false,
-        message: `Expense is locked. Only unbilled expenses for the current month (${currentMonth}/${currentYear}) can be edited.`,
-      });
-    }
-
-    // Check if maintenance bills have already been billed for this month
-    const { MaintenanceBill } = require('../models');
-    const billedCount = await MaintenanceBill.count({
-      where: {
-        societyId: expense.societyId,
-        month: expense.month,
-        year: expense.year,
-      },
-    });
-
-    if (billedCount > 0) {
-      return res.status(403).json({
-        success: false,
-        message: `Expenses for ${expense.month}/${expense.year} have already been billed into maintenance bills and cannot be edited.`,
-      });
-    }
-
-    const { category, amount, description, isRecurring } = req.body;
+    const { category, amount, description, month, year, isRecurring } = req.body;
     if (category) {
       const cat = category.toUpperCase();
       if (!VALID_CATEGORIES.includes(cat)) {
@@ -416,6 +386,22 @@ const updateExpense = async (req, res) => {
 
     if (description !== undefined) {
       expense.description = description ? String(description).trim() : null;
+    }
+
+    if (month !== undefined) {
+      const m = parseInt(month, 10);
+      if (isNaN(m) || m < 1 || m > 12) {
+        return res.status(400).json({ success: false, message: 'month must be 1–12.' });
+      }
+      expense.month = m;
+    }
+
+    if (year !== undefined) {
+      const y = parseInt(year, 10);
+      if (isNaN(y) || y < 2000 || y > 2100) {
+        return res.status(400).json({ success: false, message: 'year must be a valid 4-digit year.' });
+      }
+      expense.year = y;
     }
 
     if (isRecurring !== undefined) {
@@ -439,35 +425,8 @@ const updateExpense = async (req, res) => {
 const deleteExpense = async (req, res) => {
   try {
     const expense = await Expense.findByPk(req.params.id);
-    if (!expense || expense.societyId !== req.user.societyId) {
+    if (!expense || parseInt(expense.societyId, 10) !== parseInt(req.user.societyId, 10)) {
       return res.status(404).json({ success: false, message: 'Expense not found.' });
-    }
-
-    const now = new Date();
-    const currentMonth = now.getMonth() + 1;
-    const currentYear = now.getFullYear();
-
-    if (expense.month !== currentMonth || expense.year !== currentYear) {
-      return res.status(403).json({
-        success: false,
-        message: `Only unbilled expenses for the current month (${currentMonth}/${currentYear}) can be deleted.`,
-      });
-    }
-
-    const { MaintenanceBill } = require('../models');
-    const billedCount = await MaintenanceBill.count({
-      where: {
-        societyId: expense.societyId,
-        month: expense.month,
-        year: expense.year,
-      },
-    });
-
-    if (billedCount > 0) {
-      return res.status(403).json({
-        success: false,
-        message: `Expenses for ${expense.month}/${expense.year} have already been billed into maintenance bills and cannot be deleted.`,
-      });
     }
 
     await expense.destroy();
