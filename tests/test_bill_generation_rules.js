@@ -41,6 +41,10 @@ async function runTests() {
       { id: 'flat-1', flatNumber: '101', wing: 'A', isActive: true, isMaintenanceExempt: false, maintenanceAmount: null },
     ];
 
+    // Mock existing bills initially empty
+    let generatedPeriodRows = [];
+    MaintenanceBill.findAll = async () => generatedPeriodRows;
+
     // 1. Reject month BEFORE September 2026 (e.g. August 2026)
     MaintenanceBill.count = async () => 0;
     const preRegRes = createMockRes();
@@ -53,19 +57,44 @@ async function runTests() {
     assert(preRegRes.body.message.includes('September 2026'), `Expected September 2026 in message, got: ${preRegRes.body.message}`);
     console.log('✅ PASS 1: Rejected bill generation before registration month (August 2026):', preRegRes.body.message);
 
-    // 2. Reject future month (e.g. next year)
+    // 2. Reject current in-progress calendar month (e.g. Dec 2026 during Dec 2026) and future month
+    const nowParts = new Date();
+    const curM = nowParts.getMonth() + 1;
+    const curY = nowParts.getFullYear();
+    const curRes = createMockRes();
+    await generateBills({
+      user: { userId: 'admin-1', societyId: 1, role: 'ADMIN' },
+      body: { month: curM, year: curY, overrideAmount: 3000 },
+    }, curRes);
+    assert.strictEqual(curRes.statusCode, 400);
+    assert.strictEqual(curRes.body.success, false);
+    assert(curRes.body.message.includes('after the month ends'), `Expected completed-month message, got: ${curRes.body.message}`);
+    console.log('✅ PASS 2a: Rejected generating bills for current in-progress month:', curRes.body.message);
+
     const futureRes = createMockRes();
     await generateBills({
       user: { userId: 'admin-1', societyId: 1, role: 'ADMIN' },
-      body: { month: 1, year: new Date().getFullYear() + 1, overrideAmount: 3000 },
+      body: { month: 1, year: curY + 1, overrideAmount: 3000 },
     }, futureRes);
     assert.strictEqual(futureRes.statusCode, 400);
     assert.strictEqual(futureRes.body.success, false);
-    console.log('✅ PASS 2: Rejected future month bill generation:', futureRes.body.message);
+    console.log('✅ PASS 2b: Rejected future month bill generation:', futureRes.body.message);
 
-    // 3. Allow generating for September 2026 (registration month) when not yet generated
+    // 3. Reject skipping months out of chronological order (trying October 2026 before September 2026)
+    const outOfOrderRes = createMockRes();
+    await generateBills({
+      user: { userId: 'admin-1', societyId: 1, role: 'ADMIN' },
+      body: { month: 10, year: 2026, overrideAmount: 3000 },
+    }, outOfOrderRes);
+    assert.strictEqual(outOfOrderRes.statusCode, 400);
+    assert.strictEqual(outOfOrderRes.body.success, false);
+    assert(outOfOrderRes.body.message.includes('chronological order'), `Expected chronological order error, got: ${outOfOrderRes.body.message}`);
+    console.log('✅ PASS 3a: Rejected out-of-order generation (Oct before Sep):', outOfOrderRes.body.message);
+
+    // 3b. Allow generating September 2026 first, then October 2026 in order
     let createdCount = 0;
-    MaintenanceBill.count = async () => 0;
+    MaintenanceBill.count = async ({ where }) =>
+      generatedPeriodRows.filter((r) => r.month === where.month && r.year === where.year).length;
     MaintenanceBill.findOne = async () => null;
     MaintenanceBill.create = async (payload) => {
       createdCount++;
@@ -80,10 +109,38 @@ async function runTests() {
     assert.strictEqual(sepRes.statusCode, 201);
     assert.strictEqual(sepRes.body.success, true);
     assert.strictEqual(createdCount, 1);
-    console.log('✅ PASS 3: Allowed bill generation for registration month (September 2026).');
+    generatedPeriodRows.push({
+      id: 'bill-sep',
+      flatId: 'flat-1',
+      month: 9,
+      year: 2026,
+      baseAmount: 3000,
+      totalAmount: 3000,
+      status: 'PENDING',
+      toJSON() { return this; },
+    });
+    console.log('✅ PASS 3b: Allowed ordered bill generation for September 2026.');
+
+    // Reject jumping from Sep -> Nov (must generate Oct first)
+    const skipNovRes = createMockRes();
+    await generateBills({
+      user: { userId: 'admin-1', societyId: 1, role: 'ADMIN' },
+      body: { month: 11, year: 2026, overrideAmount: 3000 },
+    }, skipNovRes);
+    assert.strictEqual(skipNovRes.statusCode, 400);
+    assert(skipNovRes.body.message.includes('October 2026'), `Expected October 2026 next, got: ${skipNovRes.body.message}`);
+    console.log('✅ PASS 3c: Rejected jumping Sep -> Nov without Oct.');
+
+    // Allow October 2026 next
+    const octRes = createMockRes();
+    await generateBills({
+      user: { userId: 'admin-1', societyId: 1, role: 'ADMIN' },
+      body: { month: 10, year: 2026, overrideAmount: 3000 },
+    }, octRes);
+    assert.strictEqual(octRes.statusCode, 201);
+    console.log('✅ PASS 3d: Allowed October 2026 after September 2026.');
 
     // 4. Reject regenerating September 2026 when already generated
-    MaintenanceBill.count = async () => 1;
     const dupRes = createMockRes();
     await generateBills({
       user: { userId: 'admin-1', societyId: 1, role: 'ADMIN' },
@@ -94,30 +151,7 @@ async function runTests() {
     assert(dupRes.body.message.includes('already been generated'), `Expected duplicate message, got: ${dupRes.body.message}`);
     console.log('✅ PASS 4: Prevented regenerating September 2026 bills:', dupRes.body.message);
 
-    // 5. listBills returns billingMeta with registrationMonth/Year and generatedMonths
-    MaintenanceBill.findAll = async () => [
-      {
-        id: 'bill-1',
-        flatId: 'flat-1',
-        month: 9,
-        year: 2026,
-        baseAmount: 3000,
-        totalAmount: 3000,
-        status: 'PENDING',
-        toJSON() {
-          return {
-            id: this.id,
-            flatId: this.flatId,
-            month: this.month,
-            year: this.year,
-            baseAmount: this.baseAmount,
-            totalAmount: this.totalAmount,
-            status: this.status,
-            breakdown: [],
-          };
-        },
-      },
-    ];
+    // 5. listBills returns billingMeta with maxBillableMonth, nextBillableMonth, registration window & generatedMonths
     const listRes = createMockRes();
     await listBills({
       user: { userId: 'admin-1', societyId: 1, role: 'ADMIN' },
@@ -126,8 +160,11 @@ async function runTests() {
     assert.strictEqual(listRes.statusCode, 200);
     assert.strictEqual(listRes.body.billingMeta.registrationMonth, 9);
     assert.strictEqual(listRes.body.billingMeta.registrationYear, 2026);
+    assert.strictEqual(listRes.body.billingMeta.nextBillableMonth, 10);
+    assert.strictEqual(listRes.body.billingMeta.nextBillableYear, 2026);
+    assert(listRes.body.billingMeta.maxBillableMonth >= 1 && listRes.body.billingMeta.maxBillableMonth <= 12);
     assert.deepStrictEqual(listRes.body.billingMeta.generatedMonths, [{ month: 9, year: 2026 }]);
-    console.log('✅ PASS 5: listBills returned billingMeta with registration window & generatedMonths.');
+    console.log('✅ PASS 5: listBills returned ordered billingMeta cleanly.');
 
     console.log('\n🎉 ALL BILL GENERATION RULES TESTS PASSED!');
     process.exit(0);

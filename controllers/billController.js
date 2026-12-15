@@ -97,6 +97,37 @@ const getCalendarMonthYear = (dateInput = new Date()) => {
   }
 };
 
+const indexToMonthYear = (idx) => ({
+  month: ((idx - 1) % 12) + 1,
+  year: Math.floor((idx - 1) / 12),
+});
+
+const resolveSequentialBillingState = ({ minIndex, maxBillableIndex, generatedRows = [] }) => {
+  const generatedIndices = new Set();
+  let latestGeneratedIndex = null;
+
+  for (const row of generatedRows) {
+    const m = parseInt(row.month, 10);
+    const y = parseInt(row.year, 10);
+    if (!m || !y) continue;
+    const idx = y * 12 + m;
+    generatedIndices.add(idx);
+    if (latestGeneratedIndex === null || idx > latestGeneratedIndex) {
+      latestGeneratedIndex = idx;
+    }
+  }
+
+  const expectedNextIndex = generatedIndices.size > 0
+    ? Math.max(minIndex, latestGeneratedIndex + 1)
+    : minIndex;
+
+  const nextBillable = expectedNextIndex <= maxBillableIndex
+    ? indexToMonthYear(expectedNextIndex)
+    : null;
+
+  return { generatedIndices, latestGeneratedIndex, expectedNextIndex, nextBillable };
+};
+
 const resolveBillingWindow = async ({ societyId, userId }) => {
   const [society, adminUser] = await Promise.all([
     Society.findByPk(societyId, { attributes: ['id', 'createdAt', 'defaultMaintenanceAmount'] }),
@@ -111,6 +142,10 @@ const resolveBillingWindow = async ({ societyId, userId }) => {
   const reg = getCalendarMonthYear(regDate);
   const current = getCalendarMonthYear(new Date());
 
+  // Bills can only be generated up to the latest COMPLETED month (e.g. in Dec -> Nov; in Jan -> Dec)
+  const maxBillableMonth = current.month === 1 ? 12 : current.month - 1;
+  const maxBillableYear = current.month === 1 ? current.year - 1 : current.year;
+
   const minIndex = reg.year * 12 + reg.month;
   const curIndex = current.year * 12 + current.month;
   const min = minIndex > curIndex ? current : reg;
@@ -120,6 +155,8 @@ const resolveBillingWindow = async ({ societyId, userId }) => {
     minYear: min.year,
     currentMonth: current.month,
     currentYear: current.year,
+    maxBillableMonth,
+    maxBillableYear,
     defaultMaintenanceAmount: parseFloat(society?.defaultMaintenanceAmount) || 2500,
   };
 };
@@ -151,6 +188,7 @@ const generateBillsForSociety = async ({
   const targetIndex = y * 12 + m;
   const minIndex = window.minYear * 12 + window.minMonth;
   const curIndex = window.currentYear * 12 + window.currentMonth;
+  const maxBillableIndex = window.maxBillableYear * 12 + window.maxBillableMonth;
 
   if (targetIndex < minIndex) {
     const err = new Error(
@@ -160,8 +198,13 @@ const generateBillsForSociety = async ({
     throw err;
   }
 
-  if (targetIndex > curIndex) {
-    const err = new Error(`Cannot generate bills for future month ${MONTH_NAMES[m - 1]} ${y}.`);
+  if (targetIndex > maxBillableIndex) {
+    const nextAllowed = indexToMonthYear(targetIndex + 1);
+    const err = new Error(
+      targetIndex === curIndex
+        ? `Bills for the current month (${MONTH_NAMES[m - 1]} ${y}) can only be generated after the month ends (from ${MONTH_NAMES[nextAllowed.month - 1]} ${nextAllowed.year} onwards).`
+        : `Cannot generate bills for future month ${MONTH_NAMES[m - 1]} ${y}.`
+    );
     err.statusCode = 400;
     throw err;
   }
@@ -172,6 +215,27 @@ const generateBillsForSociety = async ({
       `Bills for ${MONTH_NAMES[m - 1]} ${y} have already been generated. You cannot generate them again.`
     );
     err.statusCode = 409;
+    throw err;
+  }
+
+  // Strict chronological ordering (e.g. Nov -> Dec -> Jan)
+  const existingPeriodRows = await MaintenanceBill.findAll({
+    where: { societyId },
+    attributes: ['month', 'year'],
+    raw: true,
+  });
+  const seqState = resolveSequentialBillingState({
+    minIndex,
+    maxBillableIndex,
+    generatedRows: existingPeriodRows,
+  });
+
+  if (targetIndex !== seqState.expectedNextIndex) {
+    const exp = indexToMonthYear(seqState.expectedNextIndex);
+    const err = new Error(
+      `Billing must be generated in chronological order. Please generate ${MONTH_NAMES[exp.month - 1]} ${exp.year} bills first before ${MONTH_NAMES[m - 1]} ${y}.`
+    );
+    err.statusCode = 400;
     throw err;
   }
 
@@ -408,11 +472,21 @@ const listBills = async (req, res) => {
     }
     generatedMonths.sort((a, b) => (b.year * 12 + b.month) - (a.year * 12 + a.month));
 
+    const seqState = resolveSequentialBillingState({
+      minIndex: window.minYear * 12 + window.minMonth,
+      maxBillableIndex: window.maxBillableYear * 12 + window.maxBillableMonth,
+      generatedRows: monthRows,
+    });
+
     const billingMeta = {
       registrationMonth: window.minMonth,
       registrationYear: window.minYear,
       currentMonth: window.currentMonth,
       currentYear: window.currentYear,
+      maxBillableMonth: window.maxBillableMonth,
+      maxBillableYear: window.maxBillableYear,
+      nextBillableMonth: seqState.nextBillable ? seqState.nextBillable.month : null,
+      nextBillableYear: seqState.nextBillable ? seqState.nextBillable.year : null,
       defaultMaintenanceAmount: window.defaultMaintenanceAmount,
       generatedMonths,
     };

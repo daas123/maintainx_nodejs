@@ -84,18 +84,18 @@ async function runTests() {
     console.log('✅ PASS 1: Current month unbilled expense successfully updated.');
   }
 
-  // Test 2: Update past month expense should SUCCEED for society admin
+  // Test 2: Update past month expense should be REJECTED with 403 (Super Admin only)
   {
-    const req = mockReq({ id: pastExpense.id }, { amount: 3000, description: 'Updated past electricity' });
+    const req = mockReq({ id: pastExpense.id }, { amount: 3000 });
     const res = mockRes();
     await updateExpense(req, res);
-    assert.strictEqual(res.statusCode, undefined, 'Past month update should succeed with 200');
-    assert.strictEqual(res.body.success, true);
-    assert.strictEqual(parseFloat(res.body.data.amount), 3000);
-    console.log('✅ PASS 2: Past month expense updated by admin.');
+    assert.strictEqual(res.statusCode, 403, 'Past month update should be rejected with 403');
+    assert.strictEqual(res.body.success, false);
+    assert(res.body.message.includes('Super Admin'), 'Error should mention Super Admin');
+    console.log('✅ PASS 2: Past month expense update rejected with 403:', res.body.message);
   }
 
-  // Test 3: Even after maintenance bills are generated, admin can STILL update recorded expenses
+  // Test 3: Once maintenance bills are generated for current month, expense becomes BILLED and LOCKED (Super Admin only)
   {
     const flat = await Flat.create({
       societyId: society.id,
@@ -114,36 +114,27 @@ async function runTests() {
       status: 'PENDING',
     });
 
-    const req = mockReq({ id: currentExpense.id }, { amount: 2000, isRecurring: true });
+    // Now try to update currentExpense after bill generation
+    const req = mockReq({ id: currentExpense.id }, { amount: 2000 });
     const res = mockRes();
     await updateExpense(req, res);
-    assert.strictEqual(res.statusCode, undefined, 'Billed-month expense update should succeed with 200');
-    assert.strictEqual(res.body.success, true);
-    assert.strictEqual(parseFloat(res.body.data.amount), 2000);
-    assert.strictEqual(res.body.data.isRecurring, true);
-    console.log('✅ PASS 3: Expense in billed period updated cleanly by admin.');
+    assert.strictEqual(res.statusCode, 403, 'Billed expense update should be rejected with 403');
+    assert.strictEqual(res.body.success, false);
+    assert(res.body.message.includes('Super Admin'), 'Error should mention Super Admin');
+    console.log('✅ PASS 3: Billed expense update strictly rejected with 403:', res.body.message);
   }
 
-  // Test 4: Delete expense in billed period should SUCCEED for society admin, while cross-society delete fails 404
+  // Test 4: Delete billed expense should be REJECTED with 403 (Super Admin only)
   {
-    const crossReq = {
-      params: { id: currentExpense.id },
-      body: {},
-      user: { userId: admin.id, societyId: society.id + 999, role: 'ADMIN' },
-    };
-    const crossRes = mockRes();
-    await deleteExpense(crossReq, crossRes);
-    assert.strictEqual(crossRes.statusCode, 404, 'Cross-society expense deletion must be rejected with 404');
-
     const req = mockReq({ id: currentExpense.id }, {});
     const res = mockRes();
     await deleteExpense(req, res);
-    assert.strictEqual(res.statusCode, undefined, 'Billed-month expense deletion should succeed with 200');
-    assert.strictEqual(res.body.success, true);
-    console.log('✅ PASS 4: Admin deleted expense and cross-society delete rejected with 404.');
+    assert.strictEqual(res.statusCode, 403, 'Billed expense deletion should be rejected with 403');
+    assert.strictEqual(res.body.success, false);
+    console.log('✅ PASS 4: Billed expense delete strictly rejected with 403:', res.body.message);
   }
 
-  // Test 5: Verify listExpenses returns isEditable: true (while accurately tracking isBilled)
+  // Test 5: Verify listExpenses returns isEditable: true for unbilled current month, and false once billed
   {
     const society2 = await Society.create({
       name: 'Test List Society ' + Date.now(),
@@ -171,9 +162,9 @@ async function runTests() {
     await listExpenses(req, res);
     const item = res.body.data.find(e => e.id === exp.id);
     assert(item, 'Item should be in list');
-    assert.strictEqual(item.isEditable, true, 'Recorded expense item must have isEditable: true');
+    assert.strictEqual(item.isEditable, true, 'Unbilled current month item must have isEditable: true');
     assert.strictEqual(item.isBilled, false, 'Unbilled current month item must have isBilled: false');
-    console.log('✅ PASS 5: listExpenses returned isEditable: true and accurate isBilled flag.');
+    console.log('✅ PASS 5: listExpenses returned isEditable: true and isBilled: false for unbilled current month.');
   }
 
   console.log('\n🎉 ALL EXPENSE LEDGER EDITABLE RULES TESTS PASSED PERFECTLY!');

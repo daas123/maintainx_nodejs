@@ -263,7 +263,8 @@ const listExpenses = async (req, res) => {
       }
 
       const formattedDate = new Date(e.createdAt).toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
-      const isItemEditable = true;
+      const isItemCurrentMonth = e.month === currentMonth && e.year === currentYear;
+      const isItemEditable = isItemCurrentMonth && !isPeriodBilled;
       
       return {
         id: e.id,
@@ -291,7 +292,7 @@ const listExpenses = async (req, res) => {
         breakdown,
         isBilled: isPeriodBilled,
         isCurrentMonth: isCurrentPeriod,
-        isEditable: true,
+        isEditable: isCurrentPeriod && !isPeriodBilled,
       },
       availableMonths,
       availableYears: uniqueYears.length > 0 ? uniqueYears : [new Date().getFullYear()],
@@ -367,7 +368,47 @@ const updateExpense = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Expense not found.' });
     }
 
+    const now = new Date();
+    const currentMonth = now.getMonth() + 1;
+    const currentYear = now.getFullYear();
+
+    // STRICT RULE: Building Admins can only edit unbilled expenses for the current month.
+    // Once a month closes or its bills are generated, only Super Admin can edit.
+    if (expense.month !== currentMonth || expense.year !== currentYear) {
+      return res.status(403).json({
+        success: false,
+        message: `Expense is locked. Only current month (${currentMonth}/${currentYear}) unbilled expenses can be edited; only Super Admin can edit past/closed months.`,
+      });
+    }
+
+    const { MaintenanceBill } = require('../models');
+    const billedCount = await MaintenanceBill.count({
+      where: {
+        societyId: expense.societyId,
+        month: expense.month,
+        year: expense.year,
+      },
+    });
+
+    if (billedCount > 0) {
+      return res.status(403).json({
+        success: false,
+        message: `Bills for ${expense.month}/${expense.year} have already been generated. Only Super Admin can edit billed expenses.`,
+      });
+    }
+
     const { category, amount, description, month, year, isRecurring } = req.body;
+    if (month !== undefined || year !== undefined) {
+      const targetM = month !== undefined ? parseInt(month, 10) : expense.month;
+      const targetY = year !== undefined ? parseInt(year, 10) : expense.year;
+      if (targetM !== currentMonth || targetY !== currentYear) {
+        return res.status(403).json({
+          success: false,
+          message: `Building Admin can only edit current month (${currentMonth}/${currentYear}) expenses. Contact Super Admin to change period.`,
+        });
+      }
+    }
+
     if (category) {
       const cat = category.toUpperCase();
       if (!VALID_CATEGORIES.includes(cat)) {
@@ -386,22 +427,6 @@ const updateExpense = async (req, res) => {
 
     if (description !== undefined) {
       expense.description = description ? String(description).trim() : null;
-    }
-
-    if (month !== undefined) {
-      const m = parseInt(month, 10);
-      if (isNaN(m) || m < 1 || m > 12) {
-        return res.status(400).json({ success: false, message: 'month must be 1–12.' });
-      }
-      expense.month = m;
-    }
-
-    if (year !== undefined) {
-      const y = parseInt(year, 10);
-      if (isNaN(y) || y < 2000 || y > 2100) {
-        return res.status(400).json({ success: false, message: 'year must be a valid 4-digit year.' });
-      }
-      expense.year = y;
     }
 
     if (isRecurring !== undefined) {
@@ -427,6 +452,33 @@ const deleteExpense = async (req, res) => {
     const expense = await Expense.findByPk(req.params.id);
     if (!expense || parseInt(expense.societyId, 10) !== parseInt(req.user.societyId, 10)) {
       return res.status(404).json({ success: false, message: 'Expense not found.' });
+    }
+
+    const now = new Date();
+    const currentMonth = now.getMonth() + 1;
+    const currentYear = now.getFullYear();
+
+    if (expense.month !== currentMonth || expense.year !== currentYear) {
+      return res.status(403).json({
+        success: false,
+        message: `Only current month (${currentMonth}/${currentYear}) unbilled expenses can be deleted by Building Admin. Only Super Admin can delete past/closed months.`,
+      });
+    }
+
+    const { MaintenanceBill } = require('../models');
+    const billedCount = await MaintenanceBill.count({
+      where: {
+        societyId: expense.societyId,
+        month: expense.month,
+        year: expense.year,
+      },
+    });
+
+    if (billedCount > 0) {
+      return res.status(403).json({
+        success: false,
+        message: `Bills for ${expense.month}/${expense.year} have already been generated. Only Super Admin can delete billed expenses.`,
+      });
     }
 
     await expense.destroy();
