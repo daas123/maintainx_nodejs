@@ -1,3 +1,4 @@
+const bcrypt = require('bcryptjs');
 const { Op } = require('sequelize');
 const { Flat, User, UserFlat, MaintenanceBill, Payment } = require('../models');
 const { normalizePhone, syncFlatOwnerPhoneSideEffects } = require('../services/flatApprovalService');
@@ -120,6 +121,16 @@ const getFlat = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Flat not found.' });
     }
 
+    const dbUser = req.user?.userId ? await User.findByPk(req.user.userId, { attributes: ['id', 'role'] }) : null;
+    const callerRole = dbUser?.role || req.user.role;
+    const isAdminOrSuper = ['ADMIN', 'SUPER_ADMIN'].includes(callerRole);
+    const hasFlatMapping = (flat.flatUsers || []).some(
+      (u) => u.userId === req.user.userId && u.status === 'APPROVED'
+    );
+    if (!isAdminOrSuper && !hasFlatMapping && flat.owner?.id !== req.user.userId) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
     const flatObj = flat.toJSON();
     const allUsers = flatObj.flatUsers || [];
     flatObj.accountsCount = allUsers.length;
@@ -134,6 +145,8 @@ const getFlat = async (req, res) => {
       email: u.user?.email || '',
       role: u.role || 'RESIDENT',
       status: u.status || 'APPROVED',
+      approvalTarget: u.approvalTarget || 'BUILDING_ADMIN',
+      isPrimaryOwner: Boolean(u.isPrimaryOwner),
       notes: u.notes || null,
       joinedAt: u.createdAt || null,
     }));
@@ -392,14 +405,129 @@ const updateFlatAccountsLimit = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Flat not found.' });
     }
 
-    await flat.update({ maxAccounts: parseInt(maxAccounts) });
+    const activeCount = await UserFlat.count({
+      where: { flatId: id, status: 'APPROVED' },
+    });
+    const parsedMax = parseInt(maxAccounts, 10);
+    if (parsedMax < activeCount) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot set maxAccounts (${parsedMax}) below active approved accounts (${activeCount}).`,
+      });
+    }
+
+    await flat.update({ maxAccounts: parsedMax });
     res.json({
       success: true,
-      message: `Flat ${flat.flatNumber} (${flat.wing}) max accounts limit set to ${maxAccounts}.`,
+      message: `Flat ${flat.flatNumber} (${flat.wing}) max accounts limit set to ${parsedMax}.`,
       data: flat,
     });
   } catch (err) {
     console.error('updateFlatAccountsLimit error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
+// ─── POST /api/admin/flats/:id/accounts (Add secondary resident/co-owner) ────
+const addFlatAccount = async (req, res) => {
+  try {
+    const { id: flatId } = req.params;
+    const { name, phone, role = 'RESIDENT' } = req.body;
+    const societyId = req.user.societyId;
+
+    const cleanName = name ? String(name).trim() : '';
+    const cleanPhone = normalizePhone(phone);
+    if (!cleanName || !cleanPhone) {
+      return res.status(400).json({
+        success: false,
+        message: 'Resident name and mobile number are required.',
+      });
+    }
+
+    const flat = await Flat.findByPk(flatId);
+    if (!flat || flat.societyId !== societyId) {
+      return res.status(404).json({ success: false, message: 'Flat not found.' });
+    }
+
+    const approvedCount = await UserFlat.count({
+      where: { flatId: flat.id, status: 'APPROVED' },
+    });
+    const maxAccounts = flat.maxAccounts || 5;
+    if (approvedCount >= maxAccounts) {
+      return res.status(400).json({
+        success: false,
+        message: `Flat ${flat.flatNumber} (Wing ${flat.wing}) has reached its maximum accounts limit (${maxAccounts}).`,
+      });
+    }
+
+    let user = await User.findOne({ where: { phone: cleanPhone } });
+    if (!user) {
+      const hashedPassword = await bcrypt.hash('password123', 10);
+      user = await User.create({
+        societyId,
+        flatId: flat.id,
+        name: cleanName,
+        email: `user.${cleanPhone}@maintainx.com`,
+        password: hashedPassword,
+        phone: cleanPhone,
+        role: 'OWNER',
+        isActive: true,
+      });
+    } else if (!user.flatId) {
+      user.flatId = flat.id;
+      user.societyId = user.societyId || societyId;
+      await user.save();
+    }
+
+    const allowedRoles = ['RESIDENT', 'TENANT', 'OWNER'];
+    const normalizedRole = allowedRoles.includes(String(role).toUpperCase())
+      ? String(role).toUpperCase()
+      : 'RESIDENT';
+
+    const existing = await UserFlat.findOne({
+      where: { userId: user.id, flatId: flat.id },
+    });
+
+    let mapping;
+    if (existing) {
+      existing.role = normalizedRole;
+      existing.status = 'APPROVED';
+      existing.approvalDate = existing.approvalDate || new Date();
+      existing.approvedById = req.user.userId;
+      await existing.save();
+      mapping = existing;
+    } else {
+      mapping = await UserFlat.create({
+        userId: user.id,
+        flatId: flat.id,
+        societyId,
+        role: normalizedRole,
+        status: 'APPROVED',
+        approvalTarget: 'BUILDING_ADMIN',
+        isPrimaryOwner: false,
+        approvalDate: new Date(),
+        approvedById: req.user.userId,
+        notes: 'Linked by Building Admin via Flat Accounts Manager.',
+      });
+    }
+
+    await flat.update({ isAppRegistered: true });
+
+    res.status(201).json({
+      success: true,
+      message: `Account for ${cleanName} (${cleanPhone}) added to Flat ${flat.flatNumber} (${flat.wing}).`,
+      data: {
+        userFlatId: mapping.id,
+        userId: user.id,
+        name: user.name,
+        phone: user.phone,
+        role: mapping.role,
+        status: mapping.status,
+        isPrimaryOwner: Boolean(mapping.isPrimaryOwner),
+      },
+    });
+  } catch (err) {
+    console.error('addFlatAccount error:', err);
     res.status(500).json({ success: false, message: 'Internal server error.' });
   }
 };
@@ -457,6 +585,7 @@ module.exports = {
   deleteFlat,
   manualRegisterFlat,
   getFlatAccounts,
+  addFlatAccount,
   unlinkFlatAccount,
   updateFlatAccountsLimit,
   updateFlatOwnerDetails,

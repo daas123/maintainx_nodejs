@@ -104,11 +104,12 @@ const listSocieties = async (req, res) => {
 const getSociety = async (req, res) => {
   try {
     const { id } = req.params;
-    if (req.user.societyId !== id) {
+    const societyIdNum = parseInt(id, 10);
+    if (Number.isNaN(societyIdNum) || parseInt(req.user.societyId, 10) !== societyIdNum) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
 
-    const society = await Society.findByPk(id, {
+    const society = await Society.findByPk(societyIdNum, {
       include: [
         { model: Flat, as: 'flats', attributes: ['id'] },
         { model: User, as: 'users', attributes: ['id'] },
@@ -116,12 +117,17 @@ const getSociety = async (req, res) => {
     });
     if (!society) return res.status(404).json({ success: false, message: 'Society not found.' });
 
+    const dbUser = req.user?.userId
+      ? await User.findByPk(req.user.userId, { attributes: ['id', 'role'] })
+      : null;
+    const callerRole = dbUser?.role || req.user.role;
+
     const data = society.toJSON();
     data.flatCount = data.flats.length;
     data.userCount = data.users.length;
     delete data.flats;
     delete data.users;
-    if (req.user.role !== 'ADMIN') delete data.adminCode;
+    if (callerRole !== 'ADMIN' && callerRole !== 'SUPER_ADMIN') delete data.adminCode;
 
     res.json({ success: true, data });
   } catch (err) {

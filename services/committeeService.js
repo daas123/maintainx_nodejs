@@ -25,13 +25,28 @@ const ROLE_SORT_ORDER = {
  * whenever its isBuildingAdmin status changes.
  */
 const syncFlatAdminUsers = async (flat) => {
-  const userFlats = await UserFlat.findAll({ where: { flatId: flat.id } });
-  const userIds = userFlats.map((uf) => uf.userId).filter(Boolean);
+  const userFlats = await UserFlat.findAll({
+    where: {
+      flatId: flat.id,
+      status: 'APPROVED',
+    },
+  });
+  const eligibleMappings = userFlats.filter(
+    (uf) => uf.isPrimaryOwner === true || uf.role === 'OWNER'
+  );
+  const userIds = (eligibleMappings.length > 0 ? eligibleMappings : userFlats)
+    .map((uf) => uf.userId)
+    .filter(Boolean);
 
   const matchedUsers = new Set(userIds);
   if (flat.ownerPhone) {
+    const cleanPhone = String(flat.ownerPhone).trim();
+    const digits = cleanPhone.replace(/\D/g, '');
+    const normalizedPhone = digits.length >= 10 ? digits.slice(-10) : cleanPhone;
     const phoneUsers = await User.findAll({
-      where: { phone: String(flat.ownerPhone).trim(), societyId: flat.societyId },
+      where: {
+        phone: { [Op.in]: Array.from(new Set([cleanPhone, normalizedPhone])) },
+      },
       attributes: ['id'],
     });
     phoneUsers.forEach((u) => matchedUsers.add(u.id));

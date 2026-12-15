@@ -3,7 +3,10 @@ const { Flat, User, UserFlat } = require('../models');
 const normalizePhone = (value) => {
   if (value === undefined || value === null) return null;
   const trimmed = String(value).trim();
-  return trimmed.length > 0 ? trimmed : null;
+  if (trimmed.length === 0) return null;
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length >= 10) return digits.slice(-10);
+  return trimmed;
 };
 
 /**
@@ -87,9 +90,9 @@ const syncFlatOwnerPhoneSideEffects = async ({ flat, ownerName, ownerPhone }) =>
   if (!flat) return;
 
   if (cleanPhone) {
-    // 1. Check if a user with this phone already exists in the society
+    // 1. Check if a user with this phone already exists across societies
     const matchedUser = await User.findOne({
-      where: { phone: cleanPhone, societyId: flat.societyId },
+      where: { phone: cleanPhone },
     });
 
     if (matchedUser) {

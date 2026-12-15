@@ -397,7 +397,7 @@ const updateExpense = async (req, res) => {
       });
     }
 
-    const { category, amount, description } = req.body;
+    const { category, amount, description, isRecurring } = req.body;
     if (category) {
       const cat = category.toUpperCase();
       if (!VALID_CATEGORIES.includes(cat)) {
@@ -416,6 +416,10 @@ const updateExpense = async (req, res) => {
 
     if (description !== undefined) {
       expense.description = description ? String(description).trim() : null;
+    }
+
+    if (isRecurring !== undefined) {
+      expense.isRecurring = isRecurring === true || isRecurring === 'true' || isRecurring === 1;
     }
 
     await expense.save();

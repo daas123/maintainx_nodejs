@@ -2,10 +2,10 @@ const router = require('express').Router();
 const { getPendingRequests, approveRequest, rejectRequest } = require('../controllers/authController');
 const { generateBills, listBills, updateBillStatus, adjustBill } = require('../controllers/billController');
 const { createExpense, listExpenses, updateExpense, deleteExpense } = require('../controllers/expenseController');
-const { createNotice, deleteNotice } = require('../controllers/noticeController');
-const { createRule, deleteRule } = require('../controllers/ruleController');
-const { listFlats, manualRegisterFlat, getFlatAccounts, unlinkFlatAccount, updateFlatAccountsLimit, updateFlatOwnerDetails } = require('../controllers/flatController');
-const { createIncome, listIncomes, deleteIncome } = require('../controllers/incomeController');
+const { createNotice, updateNotice, deleteNotice } = require('../controllers/noticeController');
+const { createRule, updateRule, deleteRule } = require('../controllers/ruleController');
+const { listFlats, manualRegisterFlat, getFlatAccounts, addFlatAccount, unlinkFlatAccount, updateFlatAccountsLimit, updateFlatOwnerDetails } = require('../controllers/flatController');
+const { createIncome, listIncomes, updateIncome, deleteIncome } = require('../controllers/incomeController');
 const { getAdminCommitteeFlats, updateFlatCommitteeRole, toggleFlatAdminAccess } = require('../controllers/committeeController');
 
 const { verifyToken } = require('../middleware/auth');
@@ -24,6 +24,7 @@ router.post('/reject-request/:userFlatId', rejectRequest);
 router.get('/flats', listFlats);
 router.post('/flats/manual-register', manualRegisterFlat);
 router.get('/flats/:id/accounts', getFlatAccounts);
+router.post('/flats/:id/accounts', addFlatAccount);
 router.delete('/flats/:id/accounts/:userFlatId', unlinkFlatAccount);
 router.patch('/flats/:id/max-accounts', updateFlatAccountsLimit);
 router.patch('/flats/:id/owner', updateFlatOwnerDetails);
@@ -43,14 +44,17 @@ router.delete('/expenses/:id', deleteExpense);
 // Other society revenue (Shop rent, terrace rent, etc.)
 router.get('/incomes', listIncomes);
 router.post('/incomes', createIncome);
+router.put('/incomes/:id', updateIncome);
 router.delete('/incomes/:id', deleteIncome);
 
 // Notice board manager
 router.post('/notices', createNotice);
+router.put('/notices/:id', updateNotice);
 router.delete('/notices/:id', deleteNotice);
 
 // Guideline rules manager
 router.post('/rules', createRule);
+router.put('/rules/:id', updateRule);
 router.delete('/rules/:id', deleteRule);
 
 // Society Core Committee & Admin Access management (Chairman, Secretary, Treasurer, Committee Members)

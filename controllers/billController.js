@@ -1,5 +1,5 @@
 const { fn, col } = require('sequelize');
-const { MaintenanceBill, Flat, User, Expense, Payment, Society } = require('../models');
+const { MaintenanceBill, Flat, User, UserFlat, Expense, Payment, Society } = require('../models');
 
 // Helper: convert number to words (Indian Currency formatting)
 const numberToWords = (num) => {
@@ -227,7 +227,7 @@ const generateBillsForSociety = async ({
     if (flat.isMaintenanceExempt) {
       flatBase = 0;
       flatStatus = 'PAID';
-      flatBreakdown = [{ head: 'Exempted Maintenance', amount: 0, description: flat.maintenanceNotes || 'Unit Maintenance Exemption' }];
+      flatBreakdown = [{ particulars: 'Exempted Maintenance', head: 'Exempted Maintenance', amount: 0, description: flat.maintenanceNotes || 'Unit Maintenance Exemption' }];
     } else if (flat.maintenanceAmount !== null && flat.maintenanceAmount !== undefined) {
       flatBase = parseFloat(flat.maintenanceAmount);
       flatBreakdown = generateStatutoryBreakdown(flatBase);
@@ -315,8 +315,17 @@ const listBills = async (req, res) => {
       where,
       include: [
         {
-          model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing'],
-          include: [{ model: User, as: 'owner', attributes: ['name', 'email', 'phone'] }],
+          model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'ownerName', 'ownerPhone'],
+          include: [
+            { model: User, as: 'owner', attributes: ['name', 'email', 'phone'] },
+            {
+              model: UserFlat,
+              as: 'flatUsers',
+              where: { status: 'APPROVED' },
+              required: false,
+              include: [{ model: User, as: 'user', attributes: ['name', 'email', 'phone'] }],
+            },
+          ],
         },
         { model: Payment, as: 'payment', attributes: ['id', 'amount', 'method', 'paidAt', 'status'] },
       ],
@@ -336,6 +345,26 @@ const listBills = async (req, res) => {
 
     const data = bills.map((b) => {
       const json = b.toJSON();
+      if (json.flat && !json.flat.owner) {
+        const primaryUf = (json.flat.flatUsers || []).find((u) => u.isPrimaryOwner || u.role === 'OWNER') ||
+          (json.flat.flatUsers || [])[0];
+        if (primaryUf?.user) {
+          json.flat.owner = {
+            name: primaryUf.user.name,
+            email: primaryUf.user.email,
+            phone: primaryUf.user.phone,
+          };
+        } else if (json.flat.ownerName || json.flat.ownerPhone) {
+          json.flat.owner = {
+            name: json.flat.ownerName || 'Resident',
+            email: '',
+            phone: json.flat.ownerPhone || '',
+          };
+        }
+      }
+      if (json.flat) {
+        delete json.flat.flatUsers;
+      }
       json.breakdown = ensureBreakdownWithFine(json.breakdown, json.baseAmount, json.fineAmount, json.fineReason);
       json.amountInWords = numberToWords(json.totalAmount);
       json.amount = parseFloat(json.totalAmount);
@@ -417,6 +446,26 @@ const myBills = async (req, res) => {
 
     const data = bills.map((b) => {
       const json = b.toJSON();
+      if (json.flat && !json.flat.owner) {
+        const primaryUf = (json.flat.flatUsers || []).find((u) => u.isPrimaryOwner || u.role === 'OWNER') ||
+          (json.flat.flatUsers || [])[0];
+        if (primaryUf?.user) {
+          json.flat.owner = {
+            name: primaryUf.user.name,
+            email: primaryUf.user.email,
+            phone: primaryUf.user.phone,
+          };
+        } else if (json.flat.ownerName || json.flat.ownerPhone) {
+          json.flat.owner = {
+            name: json.flat.ownerName || 'Resident',
+            email: '',
+            phone: json.flat.ownerPhone || '',
+          };
+        }
+      }
+      if (json.flat) {
+        delete json.flat.flatUsers;
+      }
       json.breakdown = ensureBreakdownWithFine(json.breakdown, json.baseAmount, json.fineAmount, json.fineReason);
       json.amountInWords = numberToWords(json.totalAmount);
       json.amount = parseFloat(json.totalAmount);
@@ -449,7 +498,9 @@ const getBill = async (req, res) => {
     if (!bill || bill.societyId !== req.user.societyId) {
       return res.status(404).json({ success: false, message: 'Bill not found.' });
     }
-    if (req.user.role === 'OWNER' && bill.flatId !== req.user.flatId) {
+    const dbUser = req.user?.userId ? await User.findByPk(req.user.userId, { attributes: ['id', 'role'] }) : null;
+    const callerRole = dbUser?.role || req.user.role;
+    if (callerRole !== 'ADMIN' && callerRole !== 'SUPER_ADMIN' && bill.flatId !== req.user.flatId) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
 

@@ -168,18 +168,19 @@ const getDashboardData = async (req, res) => {
     }
 
     // 4. Dynamic Society Treasury & Budget Metrics (treasury)
-    // Dynamic calculations from database with beautiful fallback defaults to match UI instantly
-    let expectedCollected = await MaintenanceBill.sum('totalAmount', { where: { societyId } }) || 375000.00;
-    let actualCollected = await Payment.sum('amount', { where: { societyId, status: 'SUCCESS' } }) || 300000.00;
-    let spent = await Expense.sum('amount', { where: { societyId } }) || 102000.00;
+    const rawExpected = await MaintenanceBill.sum('totalAmount', { where: { societyId } });
+    const rawPaidBills = await MaintenanceBill.sum('totalAmount', { where: { societyId, status: 'PAID' } });
+    const rawPayments = await Payment.sum('amount', { where: { societyId, status: 'SUCCESS' } });
+    const rawSpent = await Expense.sum('amount', { where: { societyId } });
 
-    // Convert decimal database returns to numbers safely
-    expectedCollected = parseFloat(expectedCollected);
-    actualCollected = parseFloat(actualCollected);
-    spent = parseFloat(spent);
-    
-    const netBalance = actualCollected - spent > 0 ? actualCollected - spent : 198000.00;
-    const collectionPercentage = Math.round((actualCollected / expectedCollected) * 100) || 80;
+    const expectedCollected = parseFloat(rawExpected || 0);
+    const actualCollected = Math.max(parseFloat(rawPaidBills || 0), parseFloat(rawPayments || 0));
+    const spent = parseFloat(rawSpent || 0);
+
+    const netBalance = parseFloat((actualCollected - spent).toFixed(2));
+    const collectionPercentage = expectedCollected > 0
+      ? Math.round((actualCollected / expectedCollected) * 100)
+      : 0;
 
     // 5. Query announcements (Notices) & Auto-seed if empty
     let notices = await Notice.findAll({
@@ -328,8 +329,8 @@ const getDashboardData = async (req, res) => {
           totalDues,
           dueDateBadge,
           hasArrears,
-          arrearsDetail: arrearsDetail || (totalDues > 1000 ? '₹1,000 overdue from Sep 2023' : null),
-          dueDate: latestDueDate ? latestDueDate.toISOString().split('T')[0] : '2023-10-15',
+          arrearsDetail: arrearsDetail || null,
+          dueDate: latestDueDate ? latestDueDate.toISOString().split('T')[0] : null,
           outstandingDetails: outstandingDetails || []
         },
         treasury: {

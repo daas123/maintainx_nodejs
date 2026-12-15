@@ -64,8 +64,9 @@ const listIncomes = async (req, res) => {
   try {
     const { month, year, category } = req.query;
     const societyId = req.user.societyId;
-    const targetMonth = month ? parseInt(month) : null;
-    const targetYear = year ? parseInt(year) : null;
+    const now = new Date();
+    const targetMonth = month ? parseInt(month) : (now.getMonth() + 1);
+    const targetYear = year ? parseInt(year) : now.getFullYear();
 
     // Auto-replicate recurring incomes for target period if not already present
     if (societyId && targetMonth && targetYear) {
@@ -139,6 +140,45 @@ const listIncomes = async (req, res) => {
   }
 };
 
+// ─── PUT /api/admin/incomes/:id ───────────────────────────────────────────────
+const updateIncome = async (req, res) => {
+  try {
+    const income = await Income.findByPk(req.params.id);
+    if (!income || income.societyId !== req.user.societyId) {
+      return res.status(404).json({ success: false, message: 'Income record not found.' });
+    }
+
+    const { title, amount, category, payerName, paymentMethod, notes, isRecurring } = req.body;
+    if (title !== undefined) {
+      const cleanTitle = String(title).trim();
+      if (!cleanTitle) {
+        return res.status(400).json({ success: false, message: 'title cannot be empty.' });
+      }
+      income.title = cleanTitle;
+    }
+    if (amount !== undefined) {
+      const parsedAmount = parseFloat(amount);
+      if (isNaN(parsedAmount) || parsedAmount <= 0) {
+        return res.status(400).json({ success: false, message: 'amount must be positive.' });
+      }
+      income.amount = parsedAmount;
+    }
+    if (category) income.category = String(category).trim().toUpperCase();
+    if (payerName !== undefined) income.payerName = payerName ? String(payerName).trim() : null;
+    if (paymentMethod) income.paymentMethod = String(paymentMethod).trim().toUpperCase();
+    if (notes !== undefined) income.notes = notes ? String(notes).trim() : null;
+    if (isRecurring !== undefined) {
+      income.isRecurring = isRecurring === true || isRecurring === 'true' || isRecurring === 1;
+    }
+
+    await income.save();
+    res.json({ success: true, message: 'Income record updated successfully.', data: income });
+  } catch (err) {
+    console.error('UpdateIncome error:', err);
+    res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+};
+
 // ─── DELETE /api/admin/incomes/:id ────────────────────────────────────────────
 const deleteIncome = async (req, res) => {
   try {
@@ -155,4 +195,4 @@ const deleteIncome = async (req, res) => {
   }
 };
 
-module.exports = { createIncome, listIncomes, deleteIncome };
+module.exports = { createIncome, listIncomes, updateIncome, deleteIncome };

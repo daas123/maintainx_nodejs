@@ -367,7 +367,8 @@ const getMe = async (req, res) => {
       ],
     });
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
-    res.json({ success: true, data: user });
+    const freshToken = generateToken(user.toJSON());
+    res.json({ success: true, data: user, token: freshToken });
   } catch (err) {
     console.error('GetMe error:', err);
     res.status(500).json({ success: false, message: 'Internal server error.' });
@@ -586,8 +587,7 @@ const switchFlat = async (req, res) => {
       mapping.role === 'OWNER';
     if (mapping.flat?.isBuildingAdmin && isOwnerOnTargetFlat) {
       updatePayload.role = 'ADMIN';
-    } else if (currentUser?.flatId) {
-      // Only demote flat-bound users when switching to a non-admin flat
+    } else {
       updatePayload.role = 'OWNER';
     }
 
