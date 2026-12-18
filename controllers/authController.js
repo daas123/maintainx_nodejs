@@ -8,6 +8,128 @@ const {
   resolveJoinApprovalPolicy,
 } = require('../services/flatApprovalService');
 
+const _findPhoneMatchedFlats = async (rawPhone) => {
+  const cleanPhone = normalizePhone(rawPhone);
+  if (!cleanPhone) return [];
+  const candidateFlats = await Flat.findAll({
+    where: { ownerPhone: { [Op.ne]: null }, isActive: true },
+    include: [{ model: Society, as: 'society', attributes: ['id', 'name', 'city', 'buildingCode'] }],
+  });
+  return candidateFlats.filter((f) => normalizePhone(f.ownerPhone) === cleanPhone);
+};
+
+const _syncUserPhoneOwnedFlats = async (user) => {
+  if (!user || !user.phone || user.role === 'SUPER_ADMIN') {
+    return { matchedFlats: [], hasNewAdminFlat: false, preferredAdminFlat: null };
+  }
+
+  const matchedFlats = await _findPhoneMatchedFlats(user.phone);
+  let hasNewAdminFlat = false;
+  let preferredAdminFlat = null;
+
+  for (const mf of matchedFlats) {
+    if (mf.isBuildingAdmin && !preferredAdminFlat) {
+      preferredAdminFlat = mf;
+    }
+
+    const [mapping, created] = await UserFlat.findOrCreate({
+      where: { userId: user.id, flatId: mf.id },
+      defaults: {
+        societyId: mf.societyId,
+        role: 'OWNER',
+        status: 'APPROVED',
+        approvalTarget: 'BUILDING_ADMIN',
+        isPrimaryOwner: true,
+        approvalDate: new Date(),
+        notes: 'Auto-approved: Phone matches pre-registered flat owner mobile number.',
+      },
+    });
+    if (created && mf.isBuildingAdmin) {
+      hasNewAdminFlat = true;
+    }
+    if (!created && (mapping.status === 'PENDING' || !mapping.isPrimaryOwner)) {
+      mapping.status = 'APPROVED';
+      mapping.role = 'OWNER';
+      mapping.isPrimaryOwner = true;
+      mapping.approvalDate = mapping.approvalDate || new Date();
+      await mapping.save();
+    }
+    if (!mf.isAppRegistered) {
+      await mf.update({ isAppRegistered: true });
+    }
+  }
+
+  let dirtyUser = false;
+  if ((!user.societyId || !user.flatId) && matchedFlats.length > 0) {
+    const focusFlat = preferredAdminFlat || matchedFlats[0];
+    user.societyId = focusFlat.societyId;
+    user.flatId = focusFlat.id;
+    if (focusFlat.isBuildingAdmin && user.role !== 'SUPER_ADMIN') {
+      user.role = 'ADMIN';
+    }
+    dirtyUser = true;
+  } else if (hasNewAdminFlat && preferredAdminFlat && user.role !== 'ADMIN') {
+    user.societyId = preferredAdminFlat.societyId;
+    user.flatId = preferredAdminFlat.id;
+    user.role = 'ADMIN';
+    dirtyUser = true;
+  } else if (user.flatId) {
+    const activeMatched = matchedFlats.find((f) => f.id === user.flatId);
+    if (activeMatched?.isBuildingAdmin && user.role !== 'ADMIN') {
+      user.role = 'ADMIN';
+      dirtyUser = true;
+    }
+  }
+
+  if (dirtyUser && typeof user.save === 'function') {
+    await user.save();
+  }
+
+  return { matchedFlats, hasNewAdminFlat, preferredAdminFlat };
+};
+
+const _extractAdminBuildingsFromMappings = ({ mappings, currentUser }) => {
+  const seenSocieties = new Set();
+  const adminBuildings = [];
+
+  for (const m of mappings) {
+    if (m.status !== 'APPROVED') continue;
+    const isOwnerOnFlat =
+      isUserPrimaryOwner({ user: currentUser, flat: m.flat, mapping: m }) ||
+      m.role === 'OWNER';
+    const canAdmin = Boolean(m.flat?.isBuildingAdmin && isOwnerOnFlat);
+    if (!canAdmin || !m.societyId || seenSocieties.has(m.societyId)) continue;
+    seenSocieties.add(m.societyId);
+    adminBuildings.push({
+      societyId: m.societyId,
+      buildingName: m.society?.name || 'Building',
+      buildingCode: m.society?.buildingCode || '',
+      city: m.society?.city || '',
+      flatId: m.flatId,
+      flatNo: m.flat?.flatNumber || 'N/A',
+      wing: m.flat?.wing || 'Main',
+      committeeRole: m.flat?.committeeRole || 'SOCIETY_MEMBER',
+      isActive: currentUser.societyId === m.societyId && currentUser.flatId === m.flatId,
+    });
+  }
+
+  if (currentUser.role === 'ADMIN' && currentUser.societyId && !seenSocieties.has(currentUser.societyId)) {
+    adminBuildings.push({
+      societyId: currentUser.societyId,
+      buildingName: currentUser.society?.name || 'Building',
+      buildingCode: currentUser.society?.buildingCode || '',
+      city: currentUser.society?.city || '',
+      flatId: currentUser.flatId || `society-${currentUser.societyId}`,
+      flatNo: currentUser.flat?.flatNumber || 'Admin',
+      wing: currentUser.flat?.wing || 'Main',
+      committeeRole: currentUser.flat?.committeeRole || 'COMMITTEE_MEMBER',
+      isActive: true,
+    });
+  }
+
+  return adminBuildings;
+};
+
 // ─── Helper ───────────────────────────────────────────────────────────────────
 const generateToken = (user) =>
   jwt.sign(
@@ -281,45 +403,22 @@ const login = async (req, res) => {
     const safeUser = user.toJSON();
     delete safeUser.password;
 
-    // Check if user's phone matches any pre-registered flat ownerPhone
+    // Check if user's phone matches any pre-registered flat ownerPhone across all buildings
     if (user.phone && user.role !== 'SUPER_ADMIN') {
-      const cleanPhone = String(user.phone).trim();
-      const matchedFlats = await Flat.findAll({
-        where: {
-          societyId: user.societyId,
-          ownerPhone: cleanPhone,
-        },
-      });
-
-      for (const mf of matchedFlats) {
-        const [mapping, created] = await UserFlat.findOrCreate({
-          where: { userId: user.id, flatId: mf.id },
-          defaults: {
-            societyId: mf.societyId,
-            role: 'OWNER',
-            status: 'APPROVED',
-            approvalTarget: 'BUILDING_ADMIN',
-            isPrimaryOwner: true,
-            approvalDate: new Date(),
-            notes: 'Auto-approved: Phone matches pre-registered flat owner mobile number.',
-          },
+      await _syncUserPhoneOwnedFlats(user);
+      if (typeof user.reload === 'function') {
+        await user.reload({
+          include: [
+            { model: Society, as: 'society', attributes: ['id', 'name', 'city'] },
+            { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'committeeRole', 'isBuildingAdmin'] },
+          ],
         });
-        if (!created && (mapping.status === 'PENDING' || !mapping.isPrimaryOwner)) {
-          mapping.status = 'APPROVED';
-          mapping.isPrimaryOwner = true;
-          mapping.approvalDate = mapping.approvalDate || new Date();
-          await mapping.save();
-        }
-        if (mf.isBuildingAdmin && user.role !== 'ADMIN') {
-          user.role = 'ADMIN';
-          await user.save();
-          safeUser.role = 'ADMIN';
-        }
-        if (!user.flatId) {
-          user.flatId = mf.id;
-          await user.save();
-        }
       }
+      safeUser.role = user.role;
+      safeUser.societyId = user.societyId;
+      safeUser.flatId = user.flatId;
+      safeUser.society = user.society;
+      safeUser.flat = user.flat;
     }
 
     // Check if resident has approved or pending flat attachment
@@ -362,13 +461,29 @@ const getMe = async (req, res) => {
     const user = await User.findByPk(req.user.userId, {
       attributes: { exclude: ['password'] },
       include: [
-        { model: Society, as: 'society', attributes: ['id', 'name', 'city', 'address'] },
+        { model: Society, as: 'society', attributes: ['id', 'name', 'city', 'address', 'buildingCode'] },
         { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'committeeRole', 'isBuildingAdmin'] },
       ],
     });
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+
+    const mappings = await UserFlat.findAll({
+      where: { userId: user.id, status: 'APPROVED' },
+      include: [
+        { model: Society, as: 'society', attributes: ['id', 'name', 'city', 'buildingCode'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'wing', 'ownerPhone', 'committeeRole', 'isBuildingAdmin'] },
+      ],
+    });
+    const adminBuildings = _extractAdminBuildingsFromMappings({ mappings, currentUser: user });
     const freshToken = generateToken(user.toJSON());
-    res.json({ success: true, data: user, token: freshToken });
+
+    res.json({
+      success: true,
+      data: user,
+      token: freshToken,
+      hasAnyAdminAccess: user.role === 'ADMIN' || adminBuildings.length > 0,
+      adminBuildings,
+    });
   } catch (err) {
     console.error('GetMe error:', err);
     res.status(500).json({ success: false, message: 'Internal server error.' });
@@ -407,8 +522,18 @@ const updateMe = async (req, res) => {
 const getMyFlats = async (req, res) => {
   try {
     const { userId } = req.user;
-    const currentUser = await User.findByPk(userId);
+    const currentUser = await User.findByPk(userId, {
+      include: [
+        { model: Society, as: 'society', attributes: ['id', 'name', 'address', 'city', 'pincode', 'buildingCode'] },
+        { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'wing', 'floor', 'floorName', 'type', 'committeeRole', 'isBuildingAdmin', 'ownerPhone', 'ownerName'] },
+      ],
+    });
     if (!currentUser) return res.status(404).json({ success: false, message: 'User not found.' });
+
+    // Discover & auto-link any flats across ALL societies matching normalized ownerPhone
+    if (currentUser.phone && currentUser.role !== 'SUPER_ADMIN') {
+      await _syncUserPhoneOwnedFlats(currentUser);
+    }
 
     const mappings = await UserFlat.findAll({
       where: { userId },
@@ -518,7 +643,13 @@ const getMyFlats = async (req, res) => {
         });
       }
 
+      const isOwnerOnFlat =
+        isPrimaryOwner ||
+        m.role === 'OWNER';
+      const canActAsAdmin = Boolean(m.status === 'APPROVED' && m.flat?.isBuildingAdmin && isOwnerOnFlat);
+
       formattedFlats.push({
+        societyId: m.societyId,
         flatId: m.flatId,
         flatNo: m.flat ? m.flat.flatNumber : 'N/A',
         wing: m.flat ? m.flat.wing : 'Main',
@@ -544,12 +675,63 @@ const getMyFlats = async (req, res) => {
         outstandingDetails,
         role: m.role,
         committeeRole: m.flat?.committeeRole || 'SOCIETY_MEMBER',
-        isBuildingAdmin: Boolean(m.flat?.isBuildingAdmin),
+        isBuildingAdmin: canActAsAdmin,
         isActive: isCurrentlyActive,
       });
     }
 
-    res.json({ success: true, count: formattedFlats.length, data: formattedFlats });
+    // If user is a standalone Building Admin (role === 'ADMIN' with a societyId but no flat mapping in that society),
+    // surface that building so they can view/manage it in Profile and Building Switcher.
+    if (
+      currentUser.role === 'ADMIN' &&
+      currentUser.societyId &&
+      !formattedFlats.some((f) => f.societyId === currentUser.societyId && f.isBuildingAdmin)
+    ) {
+      formattedFlats.push({
+        societyId: currentUser.societyId,
+        flatId: currentUser.flatId || `society-${currentUser.societyId}`,
+        flatNo: currentUser.flat?.flatNumber || 'Admin',
+        wing: currentUser.flat?.wing || 'Main',
+        floor: currentUser.flat?.floor ?? null,
+        floorName: currentUser.flat?.floorName || null,
+        unitType: currentUser.flat?.type || 'ADMIN',
+        buildingName: currentUser.society?.name || 'Admin Building',
+        buildingCode: currentUser.society?.buildingCode || '',
+        city: currentUser.society?.city || '',
+        address: currentUser.society?.address || '',
+        dues: '₹0',
+        dueDateText: 'No Outstanding Dues',
+        status: 'Paid',
+        approvalStatus: 'APPROVED',
+        approvalTarget: 'BUILDING_ADMIN',
+        isPrimaryOwner: false,
+        pendingMemberRequestsCount: 0,
+        ownerPhone: currentUser.phone || null,
+        ownerName: currentUser.name || null,
+        currentDues: '₹0',
+        arrears: '₹0',
+        arrearsMonth: '',
+        outstandingDetails: [],
+        role: 'ADMIN',
+        committeeRole: currentUser.flat?.committeeRole || 'COMMITTEE_MEMBER',
+        isBuildingAdmin: true,
+        isActive: !currentUser.flatId || currentUser.societyId === formattedFlats.find((f) => f.isActive)?.societyId,
+      });
+    }
+
+    // Prioritize currently active flat, then Admin buildings, then other approved flats
+    formattedFlats.sort((a, b) => {
+      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+      if (a.isBuildingAdmin !== b.isBuildingAdmin) return a.isBuildingAdmin ? -1 : 1;
+      if (a.approvalStatus !== b.approvalStatus) {
+        return a.approvalStatus === 'APPROVED' ? -1 : 1;
+      }
+      return 0;
+    });
+
+    const adminBuildings = _extractAdminBuildingsFromMappings({ mappings, currentUser });
+
+    res.json({ success: true, count: formattedFlats.length, adminBuildings, data: formattedFlats });
   } catch (err) {
     console.error('GetMyFlats error:', err);
     res.status(500).json({ success: false, message: 'Internal server error.' });
@@ -566,6 +748,36 @@ const switchFlat = async (req, res) => {
       return res.status(400).json({ success: false, message: 'flatId is required.' });
     }
 
+    const currentUser = await User.findByPk(userId, { attributes: ['id', 'role', 'flatId', 'societyId', 'phone'] });
+    if (!currentUser) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    // Handle synthetic standalone Admin building ID ('society-<id>')
+    if (String(flatId).startsWith('society-')) {
+      const targetSocId = parseInt(String(flatId).replace('society-', ''), 10);
+      if (!targetSocId || (currentUser.role !== 'ADMIN' && currentUser.societyId !== targetSocId)) {
+        return res.status(403).json({ success: false, message: 'You do not have admin access to this building.' });
+      }
+      await User.update(
+        { societyId: targetSocId, flatId: null, role: 'ADMIN' },
+        { where: { id: userId } }
+      );
+      const updatedUser = await User.findByPk(userId, {
+        attributes: { exclude: ['password'] },
+        include: [
+          { model: Society, as: 'society', attributes: ['id', 'name', 'city', 'address'] },
+          { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'committeeRole', 'isBuildingAdmin'] },
+        ],
+      });
+      const token = generateToken(updatedUser.toJSON());
+      return res.json({
+        success: true,
+        message: `Switched active admin building to ${updatedUser.society?.name || 'Building'}.`,
+        data: { user: updatedUser, token },
+      });
+    }
+
     // Verify user has APPROVED access to this flat
     const mapping = await UserFlat.findOne({
       where: { userId, flatId, status: 'APPROVED' },
@@ -580,7 +792,6 @@ const switchFlat = async (req, res) => {
     }
 
     // Update active context and role on User based on target flat's Building Admin access (primary owner / flat owner only)
-    const currentUser = await User.findByPk(userId, { attributes: ['id', 'role', 'flatId', 'phone'] });
     const updatePayload = { flatId: mapping.flatId, societyId: mapping.societyId };
     const isOwnerOnTargetFlat =
       isUserPrimaryOwner({ user: currentUser, flat: mapping.flat, mapping }) ||
@@ -1206,9 +1417,19 @@ const otpLogin = async (req, res) => {
       }
     }
 
-    // Find user by phone
+    // Find user by phone (matching exact OR normalized 10-digit Indian phone variants)
+    const normPhone = normalizePhone(phone);
+    const phoneCandidates = Array.from(
+      new Set([
+        phone,
+        normPhone,
+        normPhone.length === 10 ? `+91${normPhone}` : null,
+        normPhone.length === 10 ? `+91 ${normPhone}` : null,
+        normPhone.length === 10 ? `0${normPhone}` : null,
+      ].filter(Boolean))
+    );
     let user = await User.findOne({
-      where: { phone },
+      where: phoneCandidates.length > 1 ? { phone: { [Op.in]: phoneCandidates } } : { phone },
       include: [
         { model: Society, as: 'society', attributes: ['id', 'name', 'city'] },
         { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'ownerPhone', 'committeeRole', 'isBuildingAdmin'] },
@@ -1218,52 +1439,22 @@ const otpLogin = async (req, res) => {
     let message = 'Login successful.';
 
     if (user) {
-      // If user exists, check if their phone matches any pre-registered flat owner phone
-      const matchedFlats = await Flat.findAll({
-        where: user.societyId
-          ? { societyId: user.societyId, ownerPhone: phone }
-          : { ownerPhone: phone },
-      });
-
-      if (matchedFlats.length > 0 && !user.societyId) {
-        user.societyId = matchedFlats[0].societyId;
-        user.flatId = user.flatId || matchedFlats[0].id;
-        await user.save();
-      }
-
-      for (const mf of matchedFlats) {
-        const [mapping, created] = await UserFlat.findOrCreate({
-          where: { userId: user.id, flatId: mf.id },
-          defaults: {
-            societyId: mf.societyId,
-            role: 'OWNER',
-            status: 'APPROVED',
-            approvalTarget: 'BUILDING_ADMIN',
-            isPrimaryOwner: true,
-            approvalDate: new Date(),
-            notes: 'Auto-approved: Mobile matches pre-registered flat owner phone.',
-          },
+      // Check if user's phone matches ANY pre-registered flat ownerPhone across ALL societies
+      await _syncUserPhoneOwnedFlats(user);
+      if (typeof user.reload === 'function') {
+        await user.reload({
+          include: [
+            { model: Society, as: 'society', attributes: ['id', 'name', 'city'] },
+            { model: Flat, as: 'flat', attributes: ['id', 'flatNumber', 'floor', 'wing', 'ownerPhone', 'committeeRole', 'isBuildingAdmin'] },
+          ],
         });
-        if (!created && (mapping.status === 'PENDING' || !mapping.isPrimaryOwner)) {
-          mapping.status = 'APPROVED';
-          mapping.isPrimaryOwner = true;
-          mapping.approvalDate = mapping.approvalDate || new Date();
-          await mapping.save();
-        }
-        if (mf.isBuildingAdmin && user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN') {
-          user.role = 'ADMIN';
-          await user.save();
-        }
       }
     } else {
-      // Check if this mobile number is pre-registered on any flat in Neon DB
-      const preRegisteredFlats = await Flat.findAll({
-        where: { ownerPhone: phone },
-        include: [{ model: Society, as: 'society' }],
-      });
+      // Check if this mobile number is pre-registered on any flat in Neon DB (with normalized phone matching)
+      const preRegisteredFlats = await _findPhoneMatchedFlats(phone);
 
       if (preRegisteredFlats.length > 0) {
-        const primaryFlat = preRegisteredFlats[0];
+        const primaryFlat = preRegisteredFlats.find((f) => f.isBuildingAdmin) || preRegisteredFlats[0];
         const hashedPassword = await bcrypt.hash('password123', 12);
         const residentName = name || primaryFlat.ownerName || `Resident ${phone.slice(-4)}`;
         const userRole = primaryFlat.isBuildingAdmin ? 'ADMIN' : 'OWNER';

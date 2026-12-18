@@ -5,7 +5,8 @@ const {
 } = require('../services/flatApprovalService');
 const { syncFlatAdminUsers } = require('../services/committeeService');
 const { addFlatAccount, updateFlatAccountsLimit } = require('../controllers/flatController');
-const { Flat, User, UserFlat } = require('../models');
+const { getMe, getMyFlats } = require('../controllers/authController');
+const { Flat, MaintenanceBill, User, UserFlat } = require('../models');
 
 const makeRes = () => {
   const res = {
@@ -42,7 +43,10 @@ async function runTests() {
   const origUFCreate = UserFlat.create;
   const origUFFindOrCreate = UserFlat.findOrCreate;
   const origUFUpdate = UserFlat.update;
+  const origUserFindByPk = User.findByPk;
   const origFlatFindByPk = Flat.findByPk;
+  const origFlatFindAll = Flat.findAll;
+  const origBillFindAll = MaintenanceBill.findAll;
 
   try {
     // 2. syncFlatOwnerPhoneSideEffects matches owner across societies (no societyId lock)
@@ -136,7 +140,73 @@ async function runTests() {
     );
     assert.strictEqual(resMax.statusCode, 400);
     console.log('✅ PASS 5: updateFlatAccountsLimit prevents setting maxAccounts below active count.');
+
+    // 6. getMyFlats discovers and prioritizes multiple Admin buildings across societies
+    const multiAdminUser = {
+      id: 'user-8080',
+      name: 'saad',
+      phone: '8080742420',
+      role: 'OWNER',
+      societyId: 5,
+      flatId: 'flat-pearl-304',
+      toJSON() { return { ...this }; },
+    };
+    User.findByPk = async () => multiAdminUser;
+    Flat.findAll = async () => [
+      { id: 'flat-pearl-304', societyId: 5, ownerPhone: '+91 8080742420', isBuildingAdmin: false, isAppRegistered: true, update: async () => {} },
+      { id: 'flat-almena-701', societyId: 6, ownerPhone: '8080742420', isBuildingAdmin: true, isAppRegistered: true, update: async () => {} },
+      { id: 'flat-sunshine-101', societyId: 7, ownerPhone: '08080742420', isBuildingAdmin: true, isAppRegistered: true, update: async () => {} },
+    ];
+    UserFlat.findOrCreate = async () => [{ status: 'APPROVED', isPrimaryOwner: true, save: async () => {} }, false];
+    UserFlat.findAll = async () => [
+      {
+        flatId: 'flat-pearl-304',
+        societyId: 5,
+        status: 'APPROVED',
+        role: 'OWNER',
+        isPrimaryOwner: true,
+        flat: { id: 'flat-pearl-304', flatNumber: '304', wing: 'A', ownerPhone: '8080742420', isBuildingAdmin: false, committeeRole: 'SOCIETY_MEMBER' },
+        society: { id: 5, name: 'Pearl aosis', buildingCode: 'PEA257', city: 'Mumbai', address: 'A-304' },
+      },
+      {
+        flatId: 'flat-almena-701',
+        societyId: 6,
+        status: 'APPROVED',
+        role: 'OWNER',
+        isPrimaryOwner: true,
+        flat: { id: 'flat-almena-701', flatNumber: 'S-701', wing: 'A', ownerPhone: '8080742420', isBuildingAdmin: true, committeeRole: 'COMMITTEE_MEMBER' },
+        society: { id: 6, name: 'al meena apt', buildingCode: 'ALM193', city: 'Mumbai', address: 'A-304' },
+      },
+      {
+        flatId: 'flat-sunshine-101',
+        societyId: 7,
+        status: 'APPROVED',
+        role: 'OWNER',
+        isPrimaryOwner: true,
+        flat: { id: 'flat-sunshine-101', flatNumber: '101', wing: 'B', ownerPhone: '08080742420', isBuildingAdmin: true, committeeRole: 'CHAIRMAN' },
+        society: { id: 7, name: 'Sunshine Towers', buildingCode: 'SUN101', city: 'Pune', address: 'MG Road' },
+      },
+    ];
+    UserFlat.count = async () => 0;
+    MaintenanceBill.findAll = async () => [];
+
+    const resMyFlats = makeRes();
+    await getMyFlats({ user: { userId: 'user-8080' } }, resMyFlats);
+    assert.strictEqual(resMyFlats.body.success, true);
+    assert.strictEqual(resMyFlats.body.adminBuildings.length, 2);
+    assert.strictEqual(resMyFlats.body.data[0].flatId, 'flat-pearl-304'); // Active flat first
+    assert.strictEqual(resMyFlats.body.data[1].buildingName, 'al meena apt'); // Admin buildings prioritized before non-active resident flats
+    assert.strictEqual(resMyFlats.body.data[1].isBuildingAdmin, true);
+    assert.strictEqual(resMyFlats.body.data[2].buildingName, 'Sunshine Towers');
+    assert.strictEqual(resMyFlats.body.data[2].isBuildingAdmin, true);
+
+    const resMe = makeRes();
+    await getMe({ user: { userId: 'user-8080' } }, resMe);
+    assert.strictEqual(resMe.body.hasAnyAdminAccess, true);
+    assert.strictEqual(resMe.body.adminBuildings.length, 2);
+    console.log('✅ PASS 6: Multi-building admin discovery, sorting, and hasAnyAdminAccess verified.');
   } finally {
+    User.findByPk = origUserFindByPk;
     User.findOne = origUserFindOne;
     User.findAll = origUserFindAll;
     User.update = origUserUpdate;
@@ -148,6 +218,8 @@ async function runTests() {
     UserFlat.findOrCreate = origUFFindOrCreate;
     UserFlat.update = origUFUpdate;
     Flat.findByPk = origFlatFindByPk;
+    Flat.findAll = origFlatFindAll;
+    MaintenanceBill.findAll = origBillFindAll;
   }
 }
 
